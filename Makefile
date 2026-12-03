@@ -9,11 +9,11 @@
 # Install targets:
 #   make install                     — traditional install to PREFIX
 #   make install-headers SYSROOT=    — headers only (for bootstrap / fixincludes timing)
-#   make install-runtime SYSROOT=    — libsolcompat.so.2 + symlinks (target runtime)
+#   make install-runtime SYSROOT=    — libsolcompat.so.1 + symlinks (target runtime)
 #   make install-dev     SYSROOT=    — libsolcompat.a + headers (build-system dev)
 #   make install-toolchain SYSROOT=  — install-runtime + install-dev (fat sysroot)
 #
-# Linkage model: libsolcompat ships as a shared library (libsolcompat.so.2)
+# Linkage model: libsolcompat ships as a shared library (libsolcompat.so.1)
 # on Solaris targets. The .so carries DT_NEEDED for libsocket/libnsl/libresolv/
 # libm/libc, so consumers get transitive deps automatically. The .a is a
 # bootstrap fallback for the toolchain build and for any static-link
@@ -33,8 +33,8 @@ LIBDIR    = $(PREFIX)/lib
 INCDIR    = $(PREFIX)/include/solcompat
 DOCDIR    = $(PREFIX)/share/doc/solcompat
 
-SONAME    = libsolcompat.so.2
-SOVERSION = 2.0.0
+SONAME    = libsolcompat.so.1
+SOVERSION = 1.0.0
 
 # Source files
 SRCS = src/snprintf.c \
@@ -445,12 +445,12 @@ install-cxx-overlay:
 # ====================================================================
 install: all
 	mkdir -p $(DESTDIR)$(LIBDIR)
-	mkdir -p $(DESTDIR)$(DOCDIR)
+	mkdir -p $(DESTDIR)$(DOCDIR)/docs
 	cp libsolcompat.a $(DESTDIR)$(LIBDIR)/
 	cp $(SONAME) $(DESTDIR)$(LIBDIR)/
 	ln -sf $(SONAME) $(DESTDIR)$(LIBDIR)/libsolcompat.so
-	cp README.md $(DESTDIR)$(DOCDIR)/ 2>/dev/null || true
-	cp LICENSE $(DESTDIR)$(DOCDIR)/ 2>/dev/null || true
+	cp README.md LICENSE $(DESTDIR)$(DOCDIR)/
+	cp docs/building.md docs/audit-2026-12-02.md $(DESTDIR)$(DOCDIR)/docs/
 
 # ====================================================================
 # Tests (run on Solaris target or under QEMU)

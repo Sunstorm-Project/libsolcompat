@@ -8,7 +8,7 @@ CXX=${CXX:-g++}
 NM=${NM:-nm}
 MAKE=${MAKE:-make}
 OUT=${OUT:-tests/gen/clock}
-LIB=${LIB:-./libsolcompat.so.2}
+LIB=${LIB:-./libsolcompat.so.1}
 mkdir -p "$OUT"
 $MAKE install-headers SYSROOT="$SYSROOT"
 $MAKE install-headers SYSROOT="$SYSROOT"

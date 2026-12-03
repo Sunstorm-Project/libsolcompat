@@ -16,7 +16,7 @@
  */
 
 /* Export the native ABI under standard names and large-file APIs under
- * explicit 64-bit names. ABI 2 requires rebuilding affected consumers. */
+ * explicit 64-bit names. Rebuild affected consumers with matching headers. */
 #ifdef _FILE_OFFSET_BITS
 #undef _FILE_OFFSET_BITS
 #endif
