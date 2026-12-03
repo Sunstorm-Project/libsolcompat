@@ -17,6 +17,8 @@
 #include <time.h>
 #include <sys/types.h>
 
+extern int solcompat_clock_gettime(clockid_t, struct timespec *);
+
 #ifndef HAVE_PTHREAD_SETNAME_NP
 int
 pthread_setname_np(pthread_t thread, const char *name)
@@ -239,7 +241,7 @@ nl_langinfo_l(int item, locale_t locale)
 /*
  * pthread_condattr_getclock / setclock — condition variable clock selection.
  * POSIX.1-2001. Solaris 7 pthreads don't support clock selection.
- * Stub: always report CLOCK_REALTIME, reject other clocks.
+ * Only CLOCK_REALTIME requests succeed; all other clocks are rejected.
  */
 #ifndef HAVE_PTHREAD_CONDATTR_GETCLOCK
 int
@@ -254,26 +256,10 @@ pthread_condattr_getclock(const pthread_condattr_t *restrict attribute,
 int
 pthread_condattr_setclock(pthread_condattr_t *attribute, int clock_id)
 {
-    /*
-     * Solaris 7 pthreads have no per-clock condition variable support.
-     * Accept any valid POSIX clock ID and silently succeed — conditions
-     * will use CLOCK_REALTIME regardless.  libuv and other software call
-     * this with CLOCK_MONOTONIC and abort if it returns EINVAL.
-     *
-     * CALLER BEWARE: if you pass CLOCK_MONOTONIC here expecting the
-     * condvar's pthread_cond_timedwait to use monotonic time, you get
-     * REALTIME semantics silently.  If the wall clock moves (ntpdate,
-     * date(1), manual set), your timeout fires early or never. For
-     * callers that need monotonic timeout semantics, use
-     * solcompat_pthread_cond_timedwait_monotonic() below — it accepts
-     * an abs_monotonic_timeout and translates to the REALTIME that the
-     * underlying Solaris condvar actually uses.  Still wedged in the
-     * face of wall-clock jumps, but only during the translation window
-     * (nanoseconds) rather than for the entire wait.
-     */
+    /* Solaris 7 timed waits use realtime. Reject unsupported clocks so
+     * a consumer can select a fallback rather than use the wrong epoch. */
     (void)attribute;
-    (void)clock_id;
-    return 0;
+    return clock_id == 0 ? 0 : EINVAL;
 }
 #endif
 
@@ -302,18 +288,17 @@ solcompat_pthread_cond_timedwait_monotonic(pthread_cond_t *restrict cond,
     long long delta_sec;
     long delta_nsec;
 
-    if (!abs_monotonic_timeout) {
-        errno = EINVAL;
-        return -1;
-    }
+    if (!abs_monotonic_timeout || abs_monotonic_timeout->tv_nsec < 0 ||
+        abs_monotonic_timeout->tv_nsec >= 1000000000L)
+        return EINVAL;
 
     /* Snap both clocks as close together as possible so the translation
      * is based on the smallest window of clock skew. clock_gettime itself
      * is provided by libsolcompat src/clock.c. */
-    if (clock_gettime(CLOCK_REALTIME, &now_realtime) != 0)
-        return -1;
-    if (clock_gettime(CLOCK_MONOTONIC, &now_monotonic) != 0)
-        return -1;
+    if (solcompat_clock_gettime(0, &now_realtime) != 0)
+        return errno;
+    if (solcompat_clock_gettime(4, &now_monotonic) != 0)
+        return errno;
 
     /* delta = abs_monotonic_timeout - now_monotonic (signed nanoseconds) */
     delta_sec = (long long)abs_monotonic_timeout->tv_sec - (long long)now_monotonic.tv_sec;
@@ -345,18 +330,18 @@ pthread_attr_getstack(const pthread_attr_t *restrict attribute,
                       void **restrict stack_address,
                       size_t *restrict stack_size)
 {
-    /* Can't determine stack address on Solaris 7 — return defaults */
-    *stack_address = NULL;
-    return pthread_attr_getstacksize(attribute, stack_size);
+    /* Combined stack-address emulation is not implemented. Do not
+     * manufacture a successful address/size result. */
+    (void)attribute; (void)stack_address; (void)stack_size;
+    return ENOTSUP;
 }
 
 int
 pthread_attr_setstack(pthread_attr_t *attribute,
                       void *stack_address, size_t stack_size)
 {
-    /* Ignore address, just set size */
-    (void)stack_address;
-    return pthread_attr_setstacksize(attribute, stack_size);
+    (void)attribute; (void)stack_address; (void)stack_size;
+    return ENOTSUP;
 }
 #endif
 

@@ -96,6 +96,15 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fact, int fild
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fact,
     int fildes, int newfildes);
 
+/* Ordered working-directory actions and scheduling attribute accessors. */
+int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *, const char *);
+int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *, int);
+struct sched_param;
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t *, int);
+int posix_spawnattr_getschedpolicy(const posix_spawnattr_t *, int *);
+int posix_spawnattr_setschedparam(posix_spawnattr_t *, const struct sched_param *);
+int posix_spawnattr_getschedparam(const posix_spawnattr_t *, struct sched_param *);
+
 /*
  * getgrouplist — enumerate a user's group memberships.
  * BSD/POSIX.1-2008 function, not in Solaris 7.

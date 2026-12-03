@@ -83,21 +83,21 @@ int posix_madvise(void *, size_t, int);
 char *nl_langinfo_l(int, locale_t);
 #endif
 
-/* pthread_condattr_getclock/setclock (POSIX.1-2001) */
+/* Only CLOCK_REALTIME is supported; other clocks return EINVAL. */
 int pthread_condattr_getclock(const pthread_condattr_t *, int *);
 int pthread_condattr_setclock(pthread_condattr_t *, int);
 
 /* solcompat_pthread_cond_timedwait_monotonic — explicit monotonic-timeout
  * variant for callers that need CLOCK_MONOTONIC semantics. Solaris 7
  * condvars are REALTIME-only; this wrapper translates the abs_timeout
- * from monotonic to realtime at call time.  Prefer this over
- * pthread_cond_timedwait when wall-clock-jump resistance matters. */
+ * from monotonic to realtime at call time. Wall-clock changes during
+ * the underlying wait can still distort its duration. */
 struct timespec;
 int solcompat_pthread_cond_timedwait_monotonic(pthread_cond_t *,
                                                pthread_mutex_t *,
                                                const struct timespec *);
 
-/* pthread_attr_getstack/setstack (POSIX.1-2001) */
+/* Combined stack-address attributes return ENOTSUP without mutation. */
 int pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
 int pthread_attr_setstack(pthread_attr_t *, void *, size_t);
 

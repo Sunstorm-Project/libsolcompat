@@ -7,7 +7,7 @@
  *     exp2, tgamma, nearbyint, lrint, lround, nan, remquo, scalbln, etc.)
  *   - ALL float-precision (f-suffix) wrappers
  *   - ALL long-double-precision (l-suffix) wrappers
- *     (Solaris 7 SPARC: long double == double, both 64-bit IEEE 754)
+ *     (legacy wrappers narrow through double despite SPARC's quad ABI)
  *   - fpclassify / __fpclassifyf / __fpclassifyd helpers
  */
 
@@ -15,6 +15,7 @@
 #include <float.h>
 #include <string.h>
 #include <errno.h>
+#include <stdint.h>
 #include <ieeefp.h>   /* Solaris: finite(), isnand(), fpclass(), signgam */
 
 /* ================================================================
@@ -248,7 +249,34 @@ float powf(float x, float y)        { return (float)pow((double)x, (double)y); }
 float fmodf(float x, float y)       { return (float)fmod((double)x, (double)y); }
 float atan2f(float x, float y)      { return (float)atan2((double)x, (double)y); }
 float copysignf(float x, float y)   { return (float)copysign((double)x, (double)y); }
-float nextafterf(float x, float y)  { return (float)nextafter((double)x, (double)y); }
+float nextafterf(float x, float y)
+{
+    union { float f; uint32_t bits; } value;
+    uint32_t exponent;
+    if (isnand((double)x) || isnand((double)y)) return x + y;
+    if (x == y) return y; /* Includes opposite-signed zeros. */
+    value.f = x;
+    if (x == 0.0f) {
+        value.f = y;
+        value.bits = (value.bits & UINT32_C(0x80000000)) | 1U;
+    } else if ((x > 0.0f) == (x < y)) {
+        ++value.bits;
+    } else {
+        --value.bits;
+    }
+    exponent = value.bits & UINT32_C(0x7f800000);
+    if (exponent == UINT32_C(0x7f800000)) {
+        volatile float overflow = x + x;
+        (void)overflow;
+        errno = ERANGE;
+    } else if (exponent == 0) {
+        volatile float tiny = x != 0.0f ? x : value.f;
+        volatile float underflow = tiny * tiny;
+        (void)underflow;
+        errno = ERANGE;
+    }
+    return value.f;
+}
 float remainderf(float x, float y)  { return (float)remainder((double)x, (double)y); }
 float remquof(float x, float y, int *quo) { return (float)remquo((double)x, (double)y, quo); }
 float hypotf(float x, float y)      { return (float)hypot((double)x, (double)y); }
@@ -282,8 +310,8 @@ long long int llroundf(float x){ return llround((double)x); }
 
 /* ================================================================
  * Long double wrappers
- * Solaris 7 SPARC: long double == double (both 64-bit),
- * so these simply cast through double.
+ * Legacy wrappers narrow through double. SPARC's long-double ABI is
+ * quad precision; full-precision implementations remain a known gap.
  * ================================================================ */
 
 /* Unary long double */
@@ -362,10 +390,19 @@ long long int llroundl(long double x){ return llround((double)x); }
 
 /* ================================================================
  * nexttoward family — Solaris 7 lacks these
- * On SPARC ILP32 long double == double, so they reduce to nextafter.
+ * Preserve the long-double direction for double/float stepping. The
+ * long-double destination still has the legacy narrowing limitation.
  * ================================================================ */
-double      nexttoward (double x,      long double y) { return nextafter(x, (double)y); }
-float       nexttowardf(float x,       long double y) { return nextafterf(x, (float)y); }
+double nexttoward(double x, long double y) {
+    if (__builtin_isnan(x) || __builtin_isnan(y)) return x + (double)y;
+    if ((long double)x == y) return (double)y;
+    return nextafter(x, y > (long double)x ? HUGE_VAL : -HUGE_VAL);
+}
+float nexttowardf(float x, long double y) {
+    if (__builtin_isnan(x) || __builtin_isnan(y)) return x + (float)y;
+    if ((long double)x == y) return (float)y;
+    return nextafterf(x, y > (long double)x ? __builtin_inff() : -__builtin_inff());
+}
 long double nexttowardl(long double x, long double y) { return nextafterl(x, y); }
 
 /* ================================================================

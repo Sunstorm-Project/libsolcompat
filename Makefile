@@ -51,6 +51,7 @@ SRCS = src/snprintf.c \
        src/at_funcs.c \
        src/pty.c \
        src/process.c \
+       src/spawn.c \
        src/poll.c \
        src/random.c \
        src/wchar.c \
@@ -129,6 +130,23 @@ test-audit: check-audit
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_audit
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_random_contract
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_canary_mix
+
+# Second audit pass: spawn/attributes, float stepping and memory streams.
+check-followup: all
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-builtin -o tests/test_followup \
+		tests/test_followup.c ./$(SONAME) -lrt -lpthread
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-builtin -o tests/test_followup_single \
+		tests/test_followup.c ./$(SONAME) -lrt
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o tests/test_spawn_threads \
+		tests/test_spawn_threads.c ./$(SONAME) -lpthread
+	$(CC) $(CPPFLAGS) $(CFLAGS) -x c++ -c tests/spawn_cxx.cc -o tests/spawn_cxx.o
+	$(CC) $(CFLAGS) -o tests/spawn_cxx tests/spawn_cxx.o ./$(SONAME)
+
+test-followup: check-followup
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_followup
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_followup_single
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/spawn_cxx
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_spawn_threads
 
 # Compile rules
 .SUFFIXES: .c .o .lo
@@ -431,8 +449,8 @@ test-snprintf-bounds: all
 # ====================================================================
 clean:
 	rm -f $(OBJS) $(PIC_OBJS) libsolcompat.a $(SONAME)
-	rm -f tests/test_canary_mix tests/test_audit tests/test_random_contract tests/test_all tests/test_snprintf_bounds tests/test_snprintf_bounds_libc_first tests/test_snprintf_bounds_static
+	rm -f tests/test_spawn_threads tests/test_followup tests/test_followup_single tests/spawn_cxx tests/spawn_cxx.o tests/test_canary_mix tests/test_audit tests/test_random_contract tests/test_all tests/test_snprintf_bounds tests/test_snprintf_bounds_libc_first tests/test_snprintf_bounds_static
 	rm -rf tests/gen
 
-.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot check-audit test-audit clean
+.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot check-audit test-audit check-followup test-followup clean
 # cache-bust: 2026-04-17 — force sysroot rebuild after OCI cache poisoning with awk patch

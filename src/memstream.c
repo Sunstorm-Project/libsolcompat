@@ -1,16 +1,10 @@
 /*
  * memstream.c — fmemopen and open_memstream for Solaris 7
  *
- * fmemopen("r"):
- *   Opens /dev/null to obtain a real fd, fdopen()'s it for a properly
- *   initialised Solaris FILE slot, then redirects _cnt/_ptr/_base to the
- *   caller's read-only memory.  The pre-loaded _cnt bytes are served
- *   directly; when exhausted, read() on /dev/null returns 0 (EOF).
- *
- * fmemopen("w") / fmemopen("a"):
- *   Backed by a tmpfile() registered in a process-wide table.  fclose()
- *   and fflush() are interposed: on close the written bytes are copied
- *   from the tmpfile back into the caller's fixed buffer.
+ * fmemopen:
+ *   Uses an unlinked tmpfile with a native FILE in the requested mode.
+ *   Read modes are seeded from the caller buffer; write/append modes sync
+ *   back on fflush/fclose. NULL buffers are allocated and owned internally.
  *
  * open_memstream:
  *   Same tmpfile + registry mechanism as fmemopen-write, but the buffer
@@ -36,29 +30,25 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
-/* Solaris 7 FILE struct internals (32-bit) */
+/* Solaris FILE error flag, used to report delayed buffer-full errors. */
 #include <stdio_impl.h>
-
-#ifndef _IOMYBUF
-#  define _IOMYBUF  0010
-#endif
-#ifndef _NFILE
-#  define _NFILE    20
-#endif
-
-extern unsigned char *_bufendtab[];
 
 /* Pointers to the real libc fclose/fflush, resolved once via RTLD_NEXT */
 static int (*real_fclose)(FILE *) = NULL;
 static int (*real_fflush)(FILE *) = NULL;
 
-static void
-ensure_real_fns(void)
+static pthread_mutex_t real_fns_lock = PTHREAD_MUTEX_INITIALIZER;
+static void ensure_real_fns(void)
 {
+    /* Solaris 7 libc's pthread_once stub does not invoke its callback
+     * without libpthread. Its mutex stubs are harmless in that single-
+     * threaded case; with libpthread this also serializes lazy dlsym. */
+    pthread_mutex_lock(&real_fns_lock);
     if (real_fclose == NULL)
         real_fclose = (int (*)(FILE *))dlsym(RTLD_NEXT, "fclose");
     if (real_fflush == NULL)
         real_fflush = (int (*)(FILE *))dlsym(RTLD_NEXT, "fflush");
+    pthread_mutex_unlock(&real_fns_lock);
 }
 
 /* =========================================================================
@@ -82,8 +72,9 @@ struct memstream_entry {
     /* fmemopen-write fields */
     void                   *fixed_buf;
     size_t                  fixed_size;
-    /* fmemopen-read: both ptr and fixed_buf are NULL.
-     * We still register these so fclose can clean up _bufendtab. */
+    void                   *owned_buf;
+    /* Read-only fmemopen has no copy-back destination. owned_buf, when
+     * non-NULL, is released after the underlying native FILE is closed. */
     struct memstream_entry *next;
 };
 
@@ -120,55 +111,53 @@ memstream_find_locked(FILE *fp)
     return NULL;
 }
 
-/*
- * Push any stdio-buffered data into the tmpfile, then sync the entry's
- * output buffer from the tmpfile contents.  Leaves fp positioned at EOF
- * so subsequent writes append correctly.
- */
-static void
+/* Read backing data without altering FILE mode, buffering or position.
+ * pread also works for a write-only FILE: the tmpfile fd remains O_RDWR. */
+static int read_prefix(FILE *fp, void *buf, size_t bytes)
+{
+    size_t got = 0;
+    memset(buf, 0, bytes);
+    while (got < bytes) {
+        ssize_t n = pread(fileno(fp), (char *)buf + got, bytes - got, (off_t)got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return EOF;
+        if (!n) break; /* Seek-created gaps publish as zero bytes. */
+        got += (size_t)n;
+    }
+    return 0;
+}
+static int
 memstream_sync(FILE *fp, struct memstream_entry *entry)
 {
-    long   byte_count;
-    size_t copy_bytes;
-
-    /* Read-only entries have no output destination. */
-    if (entry->fixed_buf == NULL && entry->ptr == NULL)
-        return;
-
+    long position;
+    size_t bytes;
+    int result = 0, error = 0;
+    if (entry->fixed_buf == NULL && entry->ptr == NULL) return 0;
+    /* Reading an update stream must not insert an output terminator. */
+    if (entry->fixed_buf && (fp->_flag & _IORW) && !(fp->_flag & _IOWRT))
+        return real_fflush(fp);
     ensure_real_fns();
-    real_fflush(fp);
-
-    byte_count = ftell(fp);
-    if (byte_count < 0)
-        return;
-
-    rewind(fp);
-
-    if (entry->fixed_buf != NULL) {
-        /* fmemopen-write: copy back into the caller's fixed buffer */
-        copy_bytes = (size_t)byte_count;
-        if (copy_bytes > entry->fixed_size)
-            copy_bytes = entry->fixed_size;
-        fread(entry->fixed_buf, 1, copy_bytes, fp);
-        /* NUL-terminate if there is room */
-        if (copy_bytes < entry->fixed_size)
-            ((char *)entry->fixed_buf)[copy_bytes] = '\0';
+    if (real_fflush(fp) != 0) return EOF;
+    position = ftell(fp);
+    if (position < 0) return EOF;
+    bytes = (size_t)position;
+    if (entry->fixed_buf) {
+        size_t copy = bytes > entry->fixed_size ? entry->fixed_size : bytes;
+        if (read_prefix(fp, entry->fixed_buf, copy) != 0) { result = EOF; error = errno; }
+        ((char *)entry->fixed_buf)[copy < entry->fixed_size ? copy : entry->fixed_size - 1] = 0;
+        if (bytes > entry->fixed_size) { result = EOF; error = ENOSPC; }
     } else {
-        /* open_memstream: update *ptr / *sizeloc with a fresh allocation */
-        char *new_buf = (char *)malloc((size_t)byte_count + 1);
-        if (new_buf == NULL) {
-            fseek(fp, byte_count, SEEK_SET);
-            return;
+        char *new_buf = (char *)malloc(bytes + 1);
+        if (!new_buf) { fp->_flag |= _IOERR; errno = ENOMEM; return EOF; }
+        if (read_prefix(fp, new_buf, bytes) != 0) {
+            result = EOF; error = errno; free(new_buf);
+        } else {
+            new_buf[bytes] = 0;
+            free(*entry->ptr); *entry->ptr = new_buf; *entry->sizeloc = bytes;
         }
-        fread(new_buf, 1, (size_t)byte_count, fp);
-        new_buf[byte_count] = '\0';
-        free(*entry->ptr);
-        *entry->ptr     = new_buf;
-        *entry->sizeloc = (size_t)byte_count;
     }
-
-    /* Restore write position to end so further writes append */
-    fseek(fp, byte_count, SEEK_SET);
+    if (result) { fp->_flag |= _IOERR; errno = error ? error : EIO; }
+    return result;
 }
 
 static struct memstream_entry *
@@ -186,6 +175,7 @@ make_entry(FILE *fp, char **ptr, size_t *sizeloc,
     entry->sizeloc    = sizeloc;
     entry->fixed_buf  = fixed_buf;
     entry->fixed_size = fixed_size;
+    entry->owned_buf  = NULL;
 
     pthread_mutex_lock(&memstream_list_mutex);
     entry->next    = memstream_list;
@@ -202,83 +192,43 @@ make_entry(FILE *fp, char **ptr, size_t *sizeloc,
 FILE *
 fmemopen(void *buf, size_t size, const char *mode)
 {
-    int devnull_fd;
-    FILE *fp;
-
-    if (buf == NULL || size == 0 || mode == NULL) {
-        errno = EINVAL;
-        return NULL;
+    FILE *seed, *fp;
+    void *owned = NULL;
+    size_t initial = 0;
+    int fd, error;
+    char native_mode[3];
+    struct memstream_entry *entry;
+    if (size == 0 || mode == NULL ||
+        (mode[0] != 'r' && mode[0] != 'w' && mode[0] != 'a')) {
+        errno = EINVAL; return NULL;
     }
-
-    if (mode[0] == 'r') {
-        /*
-         * Read mode: struct manipulation — pre-fill the stdio buffer with
-         * the caller's data.  /dev/null provides the backing fd; reads
-         * return EOF once the pre-loaded bytes are exhausted.
-         */
-        devnull_fd = open("/dev/null", O_RDONLY);
-        if (devnull_fd < 0)
-            return NULL;
-
-        fp = fdopen(devnull_fd, "r");
-        if (fp == NULL) {
-            close(devnull_fd);
-            return NULL;
-        }
-
-        fp->_base = (unsigned char *)buf;
-        fp->_ptr  = (unsigned char *)buf;
-        fp->_cnt  = (ssize_t)size;
-        fp->_flag = (unsigned char)(fp->_flag & ~_IOMYBUF);
-
-        if (devnull_fd < _NFILE)
-            _bufendtab[devnull_fd] = (unsigned char *)buf + size;
-
-        /* Register so fclose can clean up _bufendtab.
-         * Read-mode entries have both ptr==NULL and fixed_buf==NULL. */
-        if (make_entry(fp, NULL, NULL, NULL, 0) == NULL) {
-            ensure_real_fns();
-            real_fclose(fp);
-            return NULL;
-        }
-
-        return fp;
+    if (!buf) {
+        owned = calloc(size, 1);
+        if (!owned) return NULL;
+        buf = owned;
     }
-
-    if (mode[0] == 'w' || mode[0] == 'a') {
-        /*
-         * Write/append mode: tmpfile-backed.  Bytes accumulate in the
-         * tmpfile; on fclose the contents are copied back into buf.
-         */
-        fp = tmpfile();
-        if (fp == NULL)
-            return NULL;
-
-        if (make_entry(fp, NULL, NULL, buf, size) == NULL) {
-            ensure_real_fns();
-            real_fclose(fp);
-            return NULL;
-        }
-
-        /* For write mode clear the buffer; for append mode leave it */
-        if (mode[0] == 'w') {
-            memset(buf, 0, size);
-        } else {
-            size_t used = strnlen((const char *)buf, size);
-            /* The temporary backing file must contain the original
-             * prefix before the first append or flush copies it back. */
-            if (fwrite(buf, 1, used, fp) != used ||
-                fcntl(fileno(fp), F_SETFL, O_APPEND) < 0) {
-                fclose(fp);
-                return NULL;
-            }
-        }
-
-        return fp;
+    ensure_real_fns();
+    seed = tmpfile();
+    if (!seed) { free(owned); return NULL; }
+    if (mode[0] == 'r') initial = size;
+    else if (mode[0] == 'a') initial = strnlen((const char *)buf, size);
+    else ((char *)buf)[0] = 0;
+    if (fwrite(buf, 1, initial, seed) != initial || real_fflush(seed) != 0 ||
+        (mode[0] != 'a' && fseek(seed, 0, SEEK_SET) != 0)) {
+        error = errno; real_fclose(seed); free(owned); errno = error; return NULL;
     }
-
-    errno = EINVAL;
-    return NULL;
+    fd = dup(fileno(seed)); error = errno;
+    real_fclose(seed);
+    if (fd < 0) { free(owned); errno = error; return NULL; }
+    native_mode[0] = mode[0];
+    native_mode[1] = strchr(mode, '+') ? '+' : '\0'; native_mode[2] = 0;
+    fp = fdopen(fd, native_mode);
+    if (!fp) { error = errno; close(fd); free(owned); errno = error; return NULL; }
+    entry = make_entry(fp, NULL, NULL,
+                       mode[0] != 'r' || native_mode[1] ? buf : NULL, size);
+    if (!entry) { error = errno; real_fclose(fp); free(owned); errno = error; return NULL; }
+    entry->owned_buf = owned;
+    return fp;
 }
 
 /* =========================================================================
@@ -319,24 +269,14 @@ int
 fclose(FILE *fp)
 {
     struct memstream_entry *entry;
-
+    int result = 0, error = 0, closed;
     ensure_real_fns();
-
     entry = memstream_remove(fp);
-    if (entry != NULL) {
-        if (entry->fixed_buf == NULL && entry->ptr == NULL) {
-            /* Read-mode fmemopen: clean up _bufendtab so the fd slot
-             * doesn't carry a stale buffer-end pointer after reuse. */
-            int stream_fd = fileno(fp);
-            if (stream_fd >= 0 && stream_fd < _NFILE)
-                _bufendtab[stream_fd] = NULL;
-        } else {
-            memstream_sync(fp, entry);
-        }
-        free(entry);
-    }
-
-    return real_fclose(fp);
+    if (entry && memstream_sync(fp, entry) != 0) { result = EOF; error = errno; }
+    closed = real_fclose(fp);
+    if (entry) { free(entry->owned_buf); free(entry); }
+    if (result) { errno = error; return EOF; }
+    return closed;
 }
 
 int
@@ -346,18 +286,23 @@ fflush(FILE *fp)
 
     ensure_real_fns();
 
-    /*
-     * fflush(NULL) flushes all streams.  Skip memstream syncing to avoid
-     * interfering with the global flush; *ptr and *sizeloc will be updated on
-     * the next explicit fflush(fp) or fclose(fp).
-     */
+    if (fp == NULL) {
+        int result = real_fflush(NULL), error = result ? errno : 0;
+        pthread_mutex_lock(&memstream_list_mutex);
+        for (entry = memstream_list; entry != NULL; entry = entry->next) {
+            if (memstream_sync(entry->fp, entry) != 0) { result = EOF; error = errno; }
+        }
+        pthread_mutex_unlock(&memstream_list_mutex);
+        if (result) errno = error;
+        return result;
+    }
     if (fp != NULL) {
         pthread_mutex_lock(&memstream_list_mutex);
         entry = memstream_find_locked(fp);
         pthread_mutex_unlock(&memstream_list_mutex);
 
-        if (entry != NULL)
-            memstream_sync(fp, entry);
+        if (entry != NULL && (entry->fixed_buf != NULL || entry->ptr != NULL))
+            return memstream_sync(fp, entry);
     }
 
     return real_fflush(fp);

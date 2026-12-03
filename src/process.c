@@ -1,7 +1,8 @@
 /*
  * process.c — Missing process/pipe functions for Solaris 7
  *
- * daemon, err/warn family, pipe2, dup3, mkostemp, posix_spawn
+ * daemon, err/warn family, pipe2, dup3, mkostemp
+ * Ordered POSIX spawn support lives in src/spawn.c.
  */
 
 #include <stdarg.h>   /* __gnuc_va_list used by Solaris 7 stdio.h prototypes */
@@ -190,153 +191,6 @@ mkostemp(char *tmpl, int flags)
     return fd;
 }
 
-/*
- * Minimal posix_spawn implementation using fork/exec.
- * This doesn't handle all file_actions or spawn attributes,
- * but covers the common case.
- */
-
-/* undef posix_spawn macros if present, so we can define the actual functions */
-#undef posix_spawn
-#undef posix_spawnp
-
-int
-posix_spawnattr_init(posix_spawnattr_t *attr)
-{
-    memset(attr, 0, sizeof(*attr));
-    return 0;
-}
-
-int
-posix_spawnattr_destroy(posix_spawnattr_t *attr)
-{
-    (void)attr;
-    return 0;
-}
-
-int
-posix_spawn_file_actions_init(posix_spawn_file_actions_t *fact)
-{
-    memset(fact, 0, sizeof(*fact));
-    return 0;
-}
-
-int
-posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *fact)
-{
-    if (fact->__actions)
-        free(fact->__actions);
-    memset(fact, 0, sizeof(*fact));
-    return 0;
-}
-
-int
-posix_spawnattr_setflags(posix_spawnattr_t *attr, short flags)
-{
-    attr->__flags = flags;
-    return 0;
-}
-
-int
-posix_spawnattr_getflags(const posix_spawnattr_t *attr, short *flags)
-{
-    *flags = attr->__flags;
-    return 0;
-}
-
-int
-posix_spawnattr_setsigdefault(posix_spawnattr_t *attr, const sigset_t *sigdefault)
-{
-    attr->__sd = *sigdefault;
-    return 0;
-}
-
-int
-posix_spawnattr_getsigdefault(const posix_spawnattr_t *attr, sigset_t *sigdefault)
-{
-    *sigdefault = attr->__sd;
-    return 0;
-}
-
-int
-posix_spawnattr_setsigmask(posix_spawnattr_t *attr, const sigset_t *sigmask)
-{
-    attr->__ss = *sigmask;
-    return 0;
-}
-
-int
-posix_spawnattr_getsigmask(const posix_spawnattr_t *attr, sigset_t *sigmask)
-{
-    *sigmask = attr->__ss;
-    return 0;
-}
-
-int
-posix_spawnattr_setpgroup(posix_spawnattr_t *attr, pid_t pgroup)
-{
-    attr->__pgrp = pgroup;
-    return 0;
-}
-
-int
-posix_spawnattr_getpgroup(const posix_spawnattr_t *attr, pid_t *pgroup)
-{
-    *pgroup = attr->__pgrp;
-    return 0;
-}
-
-int
-posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *fact,
-    int fildes, const char *path, int oflag, mode_t mode)
-{
-    (void)fact; (void)fildes; (void)path; (void)oflag; (void)mode;
-    /* Stub — not fully implemented but satisfies link-time dependency */
-    return 0;
-}
-
-int
-posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fact, int fildes)
-{
-    (void)fact; (void)fildes;
-    return 0;
-}
-
-int
-posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fact,
-    int fildes, int newfildes)
-{
-    (void)fact; (void)fildes; (void)newfildes;
-    return 0;
-}
-
-int
-posix_spawn(pid_t *pid, const char *path,
-            const posix_spawn_file_actions_t *file_actions,
-            const posix_spawnattr_t *attrp,
-            char *const argv[], char *const envp[])
-{
-    pid_t child;
-
-    (void)file_actions;  /* Not fully implemented */
-    (void)attrp;
-
-    child = fork();
-    if (child < 0)
-        return errno;
-
-    if (child == 0) {
-        /* Child */
-        execve(path, argv, envp);
-        _exit(127);
-    }
-
-    /* Parent */
-    if (pid)
-        *pid = child;
-    return 0;
-}
-
 /* -----------------------------------------------------------------------
  * execvpe — execute a program, searching PATH from the provided environment.
  *
@@ -434,37 +288,6 @@ execvpe(const char *filename, char *const argv[], char *const envp[])
     return -1;
 }
 
-int
-posix_spawnp(pid_t *pid, const char *file,
-             const posix_spawn_file_actions_t *file_actions,
-             const posix_spawnattr_t *attrp,
-             char *const argv[], char *const envp[])
-{
-    pid_t child;
-
-    (void)file_actions;
-    (void)attrp;
-
-    child = fork();
-    if (child < 0)
-        return errno;
-
-    if (child == 0) {
-        /* Child — use PATH lookup.  environ is ignored in execvp,
-         * but we set it before execvp */
-        if (envp) {
-            extern char **environ;
-            environ = (char **)envp;
-        }
-        execvp(file, argv);
-        _exit(127);
-    }
-
-    if (pid)
-        *pid = child;
-    return 0;
-}
-
 /*
  * getgrouplist — get list of groups a user belongs to.
  *
@@ -533,9 +356,8 @@ issetugid(void)
 
 /* ==================================================================
  * pthread_spinlock emulation — maps spin to mutex. Correct under
- * POSIX semantics; trades the perf characteristic of a true spin
- * for portability. All 5 functions return pthread_mutex_* return
- * codes directly.
+ * process-private semantics; trades spinning for native mutex behavior.
+ * Process-shared requests are rejected until that path is implemented.
  * ================================================================== */
 
 #include <pthread.h>
@@ -545,7 +367,8 @@ pthread_spin_init(pthread_spinlock_t *lock, int pshared)
 {
     pthread_mutexattr_t attr;
     int rv;
-    (void)pshared;  /* libsolcompat always uses process-private */
+    if (pshared != PTHREAD_PROCESS_PRIVATE)
+        return pshared == PTHREAD_PROCESS_SHARED ? ENOTSUP : EINVAL;
     if ((rv = pthread_mutexattr_init(&attr)) != 0)
         return rv;
     rv = pthread_mutex_init(&lock->_m, &attr);
@@ -610,8 +433,8 @@ pthread_rwlock_timedwrlock(pthread_rwlock_t *rwlock, const struct timespec *abs_
 
 /* ==================================================================
  * Robust-mutex stubs — libsolcompat has no real robust mutex support.
- * We accept attr-level configuration but silently map to stalled
- * (default) behavior. Matches gnulib's fallback expectation.
+ * Only stalled behavior is supported. Reject robust requests so callers
+ * cannot mistake an ordinary mutex for one with owner-death recovery.
  * ================================================================== */
 
 int
@@ -620,7 +443,7 @@ pthread_mutexattr_setrobust(pthread_mutexattr_t *attr, int robustness)
     (void)attr;
     if (robustness != PTHREAD_MUTEX_STALLED && robustness != PTHREAD_MUTEX_ROBUST)
         return EINVAL;
-    return 0;
+    return robustness == PTHREAD_MUTEX_STALLED ? 0 : ENOTSUP;
 }
 
 int
@@ -658,28 +481,6 @@ copy_file_range(int fd_in, off_t *off_in,
     (void)len; (void)flags;
     errno = ENOSYS;
     return -1;
-}
-
-/* ==================================================================
- * posix_spawn_file_actions_addchdir / _addfchdir — POSIX 2018. Stubs
- * returning ENOSYS; gnulib's execute.c and other callers fall back to
- * fork+chdir+exec when unavailable. A real implementation would need
- * to extend the __actions list format with a chdir op; defer until a
- * consumer actually breaks on the fallback.
- * ================================================================== */
-
-int
-posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fact, const char *path)
-{
-    (void)fact; (void)path;
-    return ENOSYS;
-}
-
-int
-posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *fact, int fildes)
-{
-    (void)fact; (void)fildes;
-    return ENOSYS;
 }
 
 /* ==================================================================
@@ -799,60 +600,6 @@ ucred_getgroups(const void *u, const gid_t **groups)
             *groups = c->groups;
         return c->ngroups;
     }
-}
-
-/* ==================================================================
- * posix_spawnattr_setschedpolicy / setschedparam (Solaris 10+)
- *
- * Solaris 7 posix_spawn does not honour POSIX_SPAWN_SETSCHEDULER /
- * POSIX_SPAWN_SETSCHEDPARAM flags, so the scheduler settings are
- * effectively ignored. These helpers accept + store the values so the
- * caller's probe/set cycle succeeds, but nothing applies them before
- * exec. Sufficient for Python / libuv / gnulib that only use them
- * behind optional config tests.
- *
- * We can't include <spawn.h> here because the sysroot-overlay's
- * spawn.h redefines the types that solcompat/process.h already provides.
- * Forward-declare struct sched_param and use the typedef from
- * solcompat/process.h (pulled in via the top-of-file include).
- * ================================================================== */
-
-struct sched_param;
-
-int
-posix_spawnattr_setschedpolicy(posix_spawnattr_t *attr, int schedpolicy)
-{
-    (void)attr; (void)schedpolicy;
-    return 0;
-}
-
-int
-posix_spawnattr_getschedpolicy(const posix_spawnattr_t *attr, int *schedpolicy)
-{
-    (void)attr;
-    if (schedpolicy != NULL)
-        *schedpolicy = 0;  /* SCHED_OTHER equivalent */
-    return 0;
-}
-
-int
-posix_spawnattr_setschedparam(posix_spawnattr_t *attr,
-                              const struct sched_param *schedparam)
-{
-    (void)attr; (void)schedparam;
-    return 0;
-}
-
-int
-posix_spawnattr_getschedparam(const posix_spawnattr_t *attr,
-                              struct sched_param *schedparam)
-{
-    /* We don't store the param set by the caller (Solaris 7 can't apply
-     * it anyway) and can't zero the struct from a forward declaration.
-     * Callers that read back are on their own — standard-conformant
-     * callers check the return and probe via a separate mechanism. */
-    (void)attr; (void)schedparam;
-    return 0;
 }
 
 /* getpeerucred — Solaris 10 socket-peer credential API.

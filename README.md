@@ -149,7 +149,9 @@ also owns explicit `solcompat/*.h` headers, which already provide these
 redirects. No release pin or publication changes are made by this fix.
 
 Audit edge regressions can be built with `make check-audit` and run on
-Solaris 7 with `make test-audit`. See the [audit report](docs/audit-2026-12-02.md)
+Solaris 7 with `make test-audit`. The follow-up spawn, threading, memory-stream
+and float-step checks use `make check-followup` / `make test-followup`.
+See the [audit report](docs/audit-2026-12-02.md)
 for reproduced bugs, entropy-provider requirements and remaining limitations.
 
 ## Design Notes

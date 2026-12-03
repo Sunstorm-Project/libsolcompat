@@ -65,11 +65,8 @@ int posix_spawnattr_getsigmask(const posix_spawnattr_t *attr, sigset_t *sigmask)
 int posix_spawnattr_setpgroup(posix_spawnattr_t *attr, pid_t pgroup);
 int posix_spawnattr_getpgroup(const posix_spawnattr_t *attr, pid_t *pgroup);
 
-/* Solaris 10+ scheduling attribute accessors. Solaris 7 ignores
- * POSIX_SPAWN_SETSCHEDULER / POSIX_SPAWN_SETSCHEDPARAM flags entirely
- * (scheduling attributes are not applied before exec), but gnulib /
- * Python / libuv consumers still reference the symbols at compile
- * time. struct sched_param comes from <sched.h>. */
+/* Scheduling values round-trip; spawn rejects scheduling flags with
+ * ENOTSUP until their target implementation is verified. */
 struct sched_param;
 int posix_spawnattr_setschedpolicy(posix_spawnattr_t *attr, int schedpolicy);
 int posix_spawnattr_getschedpolicy(const posix_spawnattr_t *attr, int *schedpolicy);
@@ -87,10 +84,6 @@ int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *fact, int fild
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *fact,
     int fildes, int newfildes);
 
-#ifdef __cplusplus
-}
-#endif
-
 /* POSIX 2018 file action extensions. gnulib's execute.c calls
  * addchdir unconditionally; libsolcompat's spawn wrapper applies
  * these before exec. */
@@ -98,5 +91,9 @@ int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fact,
     const char *path);
 int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *fact,
     int fildes);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* _SOLCOMPAT_SYSROOT_SPAWN_H */
