@@ -113,6 +113,41 @@ gmake test
 
 Runs `tests/test_all.c` covering all subsystems. Requires Solaris 7 SPARC (or QEMU). In CI this is handled by the `qemu-test` job.
 
+### Installed clock API regression
+
+Use a disposable Solaris 7 sysroot with the target compiler and library:
+
+```sh
+gmake check-clock-sysroot SYSROOT=/tmp/solaris-test-sysroot \
+  CC=sparc-sun-solaris2.7-gcc CXX=sparc-sun-solaris2.7-g++ \
+  NM=sparc-sun-solaris2.7-nm CFLAGS="-O2 -mcpu=v7 -D__EXTENSIONS__"
+```
+
+This builds the library, runs `install-headers` twice (including stale-block
+refresh), and compiles C and C++ `<ctime>` consumers of ordinary `<time.h>`.
+It selects the generated headers ahead of bootstrap `include-fixed` and
+verifies references to `solcompat_clock_gettime` and `solcompat_clock_getres`.
+Native `-lrt` deliberately precedes libsolcompat. On Solaris 7, run
+`gmake test-clock-sysroot` with the same variables, or transfer the two
+`tests/gen/clock/clock-*` executables and `libsolcompat.so.1` to an isolated
+target directory and run with that directory in `LD_LIBRARY_PATH`.
+The runtime check covers all four advertised clock IDs, resolutions,
+monotonic advancement and `EINVAL` for invalid IDs. Thread CPU time retains
+the existing process-time approximation.
+
+The installed time header must redirect the extended clock APIs even when
+native librt wins resolution of the library's bare weak aliases. The aliases
+remain unchanged for consumers that bypass these headers.
+
+For pipeline integration, advance `sst-build-pipeline`'s `libs/libsolcompat`
+submodule from `0f424d9ec637d76ac9f531b6aa7f0f1130b082f0` to the fix, rebuild
+the prepared sysroot, and apply its existing append-to-`include-fixed`
+mirroring step before rebuilding consumers. Updating only `SSTlsolc`'s
+`/opt/sst/lib/libsolcompat.so.1` cannot fix already compiled native clock
+references: the correction is in the build headers. The runtime package
+also owns explicit `solcompat/*.h` headers, which already provide these
+redirects. No release pin or publication changes are made by this fix.
+
 ## Design Notes
 
 - **Thread safety**: The `*at()` functions use a global mutex + `fchdir()` dance. Single-threaded code is unaffected; multi-threaded code gets serialized through these specific calls.
@@ -132,3 +167,12 @@ Runs `tests/test_all.c` covering all subsystems. Requires Solaris 7 SPARC (or QE
 ## License
 
 MIT — see [LICENSE](LICENSE)
+
+### Clock-header validation (2026-12-02)
+
+An isolated SDK cross-build passed `make check` (5 checks) and
+`make check-clock-sysroot`. On an isolated QEMU Solaris 7/SPARC guest, the
+same C and C++ regression compiled against the original `decdda0` header
+failed with `EINVAL`; both passed with the corrected generated header and
+native `-lrt` first. The matching library was used for both revisions.
+Physical SPARC validation was not performed.

@@ -44,6 +44,15 @@ extern "C" {
  * sys/time_impl.h on Solaris 7 — sys/types.h carries only a forward
  * declaration. */
 #include <sys/time_impl.h>
+
+/* Always route the advertised extended IDs to their implementation.
+ * Native librt may precede libsolcompat and override its bare weak aliases.
+ * Keep these declarations in extern "C" for <ctime> consumers too. */
+int solcompat_clock_gettime(clockid_t clk_id, struct timespec *tp);
+int solcompat_clock_getres(clockid_t clk_id, struct timespec *res);
+#define clock_gettime solcompat_clock_gettime
+#define clock_getres solcompat_clock_getres
+
 #ifndef TIME_UTC
 #define TIME_UTC 1
 #endif

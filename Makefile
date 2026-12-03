@@ -105,6 +105,16 @@ check: libsolcompat.a
 	 LIB=libsolcompat.a \
 	 sh tests/check_headers.sh
 
+# Installed-header contract; SYSROOT must be a disposable target sysroot.
+check-clock-sysroot: all
+	CC="$(CC)" CXX="$(CXX)" NM="$(NM)" CFLAGS="$(CFLAGS)" \
+	 SYSROOT="$(SYSROOT)" sh tests/check_clock_sysroot.sh
+
+# Run after check-clock-sysroot, on Solaris 7 (native or QEMU).
+test-clock-sysroot: check-clock-sysroot
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH tests/gen/clock/clock-c
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH tests/gen/clock/clock-c++
+
 # Compile rules
 .SUFFIXES: .c .o .lo
 
@@ -409,5 +419,5 @@ clean:
 	rm -f tests/test_all tests/test_snprintf_bounds tests/test_snprintf_bounds_libc_first tests/test_snprintf_bounds_static
 	rm -rf tests/gen
 
-.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds clean
+.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot clean
 # cache-bust: 2026-04-17 — force sysroot rebuild after OCI cache poisoning with awk patch
