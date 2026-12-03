@@ -127,12 +127,22 @@ solcompat_clock_getres(clockid_t clk_id, struct timespec *res)
     }
 }
 
-int
-clock_nanosleep(clockid_t clk_id, int flags,
+static int
+clock_nanosleep_impl(clockid_t clk_id, int flags,
                 const struct timespec *request,
                 struct timespec *remain)
 {
     struct timespec req;
+
+    if (request->tv_nsec < 0 || request->tv_nsec >= 1000000000L ||
+        request->tv_sec < 0)
+        return EINVAL;
+    if (clk_id != 0 && clk_id != 4) {
+        /* CPU-time sleeps cannot be emulated with elapsed wall time. */
+        if (clk_id == 5)
+            return ENOTSUP;
+        return EINVAL;
+    }
 
     if (flags & 0x1 /* TIMER_ABSTIME */) {
         /* Convert absolute time to relative */
@@ -157,23 +167,27 @@ clock_nanosleep(clockid_t clk_id, int flags,
        -lrt at final link. select() lives in Solaris 7 libc;
        microsecond precision is sufficient for the callers we see. */
     {
-        struct timeval tv_req, tv_start, tv_end;
+        struct timeval tv_req;
+        hrtime_t start;
         int rc;
         tv_req.tv_sec = req.tv_sec;
         tv_req.tv_usec = req.tv_nsec / 1000;
         /* Round up sub-microsecond remainder so we never under-sleep. */
-        if (req.tv_nsec % 1000 != 0 && tv_req.tv_usec < 999999)
-            tv_req.tv_usec++;
-        gettimeofday(&tv_start, NULL);
+        if (req.tv_nsec % 1000 != 0) {
+            if (++tv_req.tv_usec == 1000000) {
+                ++tv_req.tv_sec;
+                tv_req.tv_usec = 0;
+            }
+        }
+        start = gethrtime();
         rc = select(0, NULL, NULL, NULL, &tv_req);
         if (rc < 0) {
             /* EINTR: compute real remaining time so callers (gnulib's
                rpl_nanosleep, etc.) can resume correctly. */
-            if (remain && errno == EINTR) {
+            int error = errno;
+            if (remain && !(flags & 0x1) && error == EINTR) {
                 long long elapsed_us, requested_us, remain_us;
-                gettimeofday(&tv_end, NULL);
-                elapsed_us = (long long)(tv_end.tv_sec - tv_start.tv_sec) * 1000000LL
-                           + (tv_end.tv_usec - tv_start.tv_usec);
+                elapsed_us = (gethrtime() - start) / 1000;
                 requested_us = (long long)req.tv_sec * 1000000LL
                              + (req.tv_nsec / 1000);
                 remain_us = requested_us - elapsed_us;
@@ -181,15 +195,26 @@ clock_nanosleep(clockid_t clk_id, int flags,
                 remain->tv_sec = (time_t)(remain_us / 1000000LL);
                 remain->tv_nsec = (long)((remain_us % 1000000LL) * 1000);
             }
-            return errno;
+            return error;
         }
-        if (remain) {
+        if (remain && !(flags & 0x1)) {
             remain->tv_sec = 0;
             remain->tv_nsec = 0;
         }
     }
 
     return 0;
+}
+
+/* POSIX returns an error number and leaves errno unchanged. */
+int
+clock_nanosleep(clockid_t clk_id, int flags,
+                const struct timespec *request, struct timespec *remain)
+{
+    int saved_errno = errno;
+    int result = clock_nanosleep_impl(clk_id, flags, request, remain);
+    errno = saved_errno;
+    return result;
 }
 
 /*

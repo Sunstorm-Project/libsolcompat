@@ -48,6 +48,9 @@ solcompat_fpclassify_d(double x)
 int
 solcompat_fpclassify_f(float x)
 {
+    /* Promoting a subnormal float to double makes it normal. */
+    if (x != 0.0f && fabs((double)x) < FLT_MIN)
+        return 3; /* FP_SUBNORMAL */
     return solcompat_fpclassify_d((double)x);
 }
 
@@ -61,10 +64,16 @@ int __fpclassifyd(double x)  { return solcompat_fpclassify_d(x); }
 double
 round(double x)
 {
-    if (x >= 0.0)
-        return floor(x + 0.5);
-    else
-        return ceil(x - 0.5);
+    double magnitude, integral;
+    /* Adding 0.5 first rounds odd integers above 2^52 to the next even
+     * integer, and loses the sign of zero. Round the fraction instead. */
+    if (!finite(x) || x == 0.0)
+        return x;
+    magnitude = fabs(x);
+    integral = floor(magnitude);
+    if (magnitude - integral >= 0.5)
+        integral += 1.0;
+    return copysign(integral, x);
 }
 
 double
@@ -88,6 +97,8 @@ exp2(double x)
 double
 fdim(double x, double y)
 {
+    if (isnand(x) || isnand(y))
+        return x + y;
     return (x > y) ? (x - y) : 0.0;
 }
 
@@ -162,12 +173,19 @@ double
 remquo(double x, double y, int *quo)
 {
     double r = remainder(x, y);
-    /* Compute low-order bits of quotient */
+    /* Reduce before integer conversion: x/y can exceed int or double
+     * range. Modulo 8 preserves the required low three quotient bits.
+     * Divide before subtracting to avoid overflow in reduced-r. */
     if (quo) {
-        double q = (x - r) / y;
-        *quo = (int)q & 0x7;
-        if ((x < 0.0) != (y < 0.0))
-            *quo = -(*quo);
+        *quo = 0;
+        if (finite(x) && finite(y) && y != 0.0) {
+            double magnitude = fabs(y);
+            double reduced = magnitude <= DBL_MAX / 8.0
+                           ? fmod(x, magnitude * 8.0) : x;
+            double q = rint(reduced / y - r / y);
+            int bits = (int)fmod(fabs(q), 8.0);
+            *quo = ((x < 0.0) != (y < 0.0)) ? -bits : bits;
+        }
     }
     return r;
 }

@@ -49,7 +49,7 @@ mix_weak_canary_bytes(unsigned char *out)
 
     hrt = gethrtime();
     mix = (unsigned long)hrt;
-    mix ^= ((unsigned long)hrt >> 32);
+    mix ^= (unsigned long)((unsigned long long)hrt >> 32);
     mix ^= (unsigned long)getpid() * 2654435761UL;    /* Knuth mul */
     mix ^= (unsigned long)time(NULL) * 16777619UL;    /* FNV prime */
     mix ^= (unsigned long)(uintptr_t)&local;
@@ -71,14 +71,13 @@ __stack_chk_guard_init(void)
     /* Try /dev/urandom first (if prngd is running) */
     fd = open("/dev/urandom", O_RDONLY);
     if (fd >= 0) {
-        if (read(fd, &__stack_chk_guard, sizeof(__stack_chk_guard))
-            == (ssize_t)sizeof(__stack_chk_guard)) {
-            close(fd);
+        ssize_t count = read(fd, &__stack_chk_guard, sizeof(__stack_chk_guard));
+        close(fd);
+        if (count == (ssize_t)sizeof(__stack_chk_guard)) {
             /* Ensure at least one byte is nonzero to catch string overflows */
             if (__stack_chk_guard != 0)
                 return;
         }
-        close(fd);
     }
     /* Fallback: per-process weak canary. Better than the fixed
      * 0x00,0x00,'\n',0xff pattern (which was identical across every

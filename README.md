@@ -148,6 +148,10 @@ references: the correction is in the build headers. The runtime package
 also owns explicit `solcompat/*.h` headers, which already provide these
 redirects. No release pin or publication changes are made by this fix.
 
+Audit edge regressions can be built with `make check-audit` and run on
+Solaris 7 with `make test-audit`. See the [audit report](docs/audit-2026-12-02.md)
+for reproduced bugs, entropy-provider requirements and remaining limitations.
+
 ## Design Notes
 
 - **Thread safety**: The `*at()` functions use a global mutex + `fchdir()` dance. Single-threaded code is unaffected; multi-threaded code gets serialized through these specific calls.

@@ -144,15 +144,16 @@ stpcpy(char *dst, const char *src)
 char *
 stpncpy(char *dst, const char *src, size_t n)
 {
-    size_t i;
+    size_t i, end;
 
     for (i = 0; i < n && src[i] != '\0'; i++)
         dst[i] = src[i];
+    end = i;
     for (; i < n; i++)
         dst[i] = '\0';
 
     /* Return pointer to the NUL, or to dst+n if no NUL was written */
-    return (i < n) ? &dst[i] : &dst[n];
+    return dst + end;
 }
 
 char *

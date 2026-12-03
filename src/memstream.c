@@ -131,6 +131,10 @@ memstream_sync(FILE *fp, struct memstream_entry *entry)
     long   byte_count;
     size_t copy_bytes;
 
+    /* Read-only entries have no output destination. */
+    if (entry->fixed_buf == NULL && entry->ptr == NULL)
+        return;
+
     ensure_real_fns();
     real_fflush(fp);
 
@@ -257,8 +261,18 @@ fmemopen(void *buf, size_t size, const char *mode)
         }
 
         /* For write mode clear the buffer; for append mode leave it */
-        if (mode[0] == 'w')
+        if (mode[0] == 'w') {
             memset(buf, 0, size);
+        } else {
+            size_t used = strnlen((const char *)buf, size);
+            /* The temporary backing file must contain the original
+             * prefix before the first append or flush copies it back. */
+            if (fwrite(buf, 1, used, fp) != used ||
+                fcntl(fileno(fp), F_SETFL, O_APPEND) < 0) {
+                fclose(fp);
+                return NULL;
+            }
+        }
 
         return fp;
     }
@@ -334,7 +348,7 @@ fflush(FILE *fp)
 
     /*
      * fflush(NULL) flushes all streams.  Skip memstream syncing to avoid
-     * interfering with the global flush; *ptr/*sizeloc will be updated on
+     * interfering with the global flush; *ptr and *sizeloc will be updated on
      * the next explicit fflush(fp) or fclose(fp).
      */
     if (fp != NULL) {

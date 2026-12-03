@@ -115,6 +115,21 @@ test-clock-sysroot: check-clock-sysroot
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH tests/gen/clock/clock-c
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH tests/gen/clock/clock-c++
 
+# Focused edge contracts from the Solaris 7 audit. Compile separately from
+# execution so cross builds can transfer binaries to a target guest.
+check-audit: all
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-builtin -o tests/test_audit \
+		tests/test_audit.c ./$(SONAME) -lrt
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o tests/test_random_contract \
+		tests/test_random_contract.c ./$(SONAME) -lsocket -lnsl
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Werror=shift-count-overflow -o tests/test_canary_mix \
+		tests/test_canary_mix.c
+
+test-audit: check-audit
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_audit
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_random_contract
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_canary_mix
+
 # Compile rules
 .SUFFIXES: .c .o .lo
 
@@ -416,8 +431,8 @@ test-snprintf-bounds: all
 # ====================================================================
 clean:
 	rm -f $(OBJS) $(PIC_OBJS) libsolcompat.a $(SONAME)
-	rm -f tests/test_all tests/test_snprintf_bounds tests/test_snprintf_bounds_libc_first tests/test_snprintf_bounds_static
+	rm -f tests/test_canary_mix tests/test_audit tests/test_random_contract tests/test_all tests/test_snprintf_bounds tests/test_snprintf_bounds_libc_first tests/test_snprintf_bounds_static
 	rm -rf tests/gen
 
-.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot clean
+.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot check-audit test-audit clean
 # cache-bust: 2026-04-17 — force sysroot rebuild after OCI cache poisoning with awk patch

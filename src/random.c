@@ -160,55 +160,34 @@ read_all(int fd, void *buf, size_t len)
     return 0;
 }
 
-/*
- * Try to get random bytes from the kernel or EGD.
- *
- * Preference order:
- *   1. /dev/urandom  (Solaris 9+ or SUNWski-patched 7/8)
- *   2. /dev/random   (SUNWski on 7/8)
- *   3. EGD socket    (prngd pool — SST ships this)
- *
- * Returns 0 on success, -1 if no entropy source works.  The chosen
- * source is cached in random_source so repeated callers don't re-probe.
- */
+/* Read directly from a provider, with no process-global fd or PRNG state.
+ * Per-call descriptors eliminate the shared fd race and persistent fd
+ * leak. There is no inherited generator state or cached initial failure. */
 static int
 get_random_bytes(void *buf, size_t len)
 {
-    /*
-     * Source selection is sticky so arc4_stir / repeated Python boots
-     * don't re-open /dev/urandom (EEXIST / EBUSY semantics vary).
-     *   0 = not probed
-     *   1 = /dev/urandom / /dev/random fd in random_fd
-     *   2 = EGD socket (per-call connect; no cached fd)
-     *  -1 = no source available
-     */
-    static int random_source = 0;
-    static int random_fd = -1;
-
-    if (random_source == 0) {
-        int fd = open("/dev/urandom", O_RDONLY);
-        if (fd < 0)
-            fd = open("/dev/random", O_RDONLY);
-        if (fd >= 0) {
-            random_fd = fd;
-            random_source = 1;
-        } else {
-            /* Try EGD as the last resort.  We don't keep the socket
-             * open because EGD servers may close idle connections and
-             * rediscovery-on-failure inside read_all is awkward. */
-            unsigned char probe;
-            if (egd_get_bytes(&probe, 1) == 0)
-                random_source = 2;
-            else
-                random_source = -1;
-        }
+    int fd, rc, saved_errno;
+    if (len == 0)
+        return 0;
+    fd = open("/dev/urandom", O_RDONLY);
+    if (fd < 0)
+        fd = open("/dev/random", O_RDONLY);
+    if (fd >= 0) {
+        rc = read_all(fd, buf, len);
+        saved_errno = errno;
+        close(fd);
+        errno = saved_errno;
+        if (rc == 0)
+            return 0;
     }
+    return egd_get_bytes(buf, len);
+}
 
-    if (random_source == 1)
-        return read_all(random_fd, buf, len);
-    if (random_source == 2)
-        return egd_get_bytes(buf, len);
-    return -1;
+static int
+allow_weak_random(void)
+{
+    const char *value = getenv("SOLCOMPAT_ALLOW_WEAK_RANDOM");
+    return value != NULL && strcmp(value, "1") == 0;
 }
 
 /*
@@ -267,7 +246,7 @@ getentropy(void *buffer, size_t length)
      * The right remediation is to ship SUNWski or a userspace RNG;
      * libsolcompat refuses to paper over its absence with an LCG.
      */
-    if (getenv("SOLCOMPAT_ALLOW_WEAK_RANDOM") != NULL) {
+    if (allow_weak_random()) {
         fallback_random_bytes(buffer, length);
         return 0;
     }
@@ -297,7 +276,7 @@ getrandom(void *buf, size_t buflen, unsigned int flags)
     if (get_random_bytes(buf, buflen) == 0)
         return (ssize_t)buflen;
 
-    if (getenv("SOLCOMPAT_ALLOW_WEAK_RANDOM") != NULL) {
+    if (allow_weak_random()) {
         fallback_random_bytes(buf, buflen);
         return (ssize_t)buflen;
     }
@@ -305,71 +284,29 @@ getrandom(void *buf, size_t buflen, unsigned int flags)
     return -1;
 }
 
-/*
- * arc4random family
- *
- * Uses ChaCha20 when backed by real entropy,
- * or the fallback PRNG when not.
- * For simplicity, we use a basic implementation that reseeds
- * from getentropy() periodically.
- */
-
-static unsigned long arc4_state[4];
-static int arc4_initialized = 0;
-static int arc4_count = 0;
-
-static void
-arc4_stir(void)
+/* arc4random has no error return. Consume provider bytes directly instead
+ * of expanding a seed with an unreviewed, non-cryptographic mixer. If no
+ * provider is available, terminate rather than return uninitialized data.
+ * getentropy limits requests to 256 bytes; chunk larger buffers. */
+void
+arc4random_buf(void *buf, size_t nbytes)
 {
-    unsigned char seed[16];
-    getentropy(seed, sizeof(seed));
-    memcpy(arc4_state, seed, sizeof(seed));
-    arc4_count = 0;
-    arc4_initialized = 1;
-    explicit_bzero(seed, sizeof(seed));
-}
-
-static unsigned long
-arc4_next(void)
-{
-    /* Simple mixing — not ChaCha20, but reasonable for non-crypto use */
-    if (!arc4_initialized || arc4_count > 1600000)
-        arc4_stir();
-
-    arc4_state[0] += arc4_state[1];
-    arc4_state[1] = (arc4_state[1] << 13) | (arc4_state[1] >> 19);
-    arc4_state[1] ^= arc4_state[0];
-    arc4_state[0] = (arc4_state[0] << 16) | (arc4_state[0] >> 16);
-    arc4_state[2] += arc4_state[3];
-    arc4_state[3] = (arc4_state[3] << 17) | (arc4_state[3] >> 15);
-    arc4_state[3] ^= arc4_state[2];
-    arc4_state[0] += arc4_state[3];
-    arc4_state[2] += arc4_state[1];
-
-    arc4_count++;
-    return arc4_state[0];
+    unsigned char *p = (unsigned char *)buf;
+    while (nbytes != 0) {
+        size_t chunk = nbytes > 256 ? 256 : nbytes;
+        if (getentropy(p, chunk) != 0)
+            abort();
+        p += chunk;
+        nbytes -= chunk;
+    }
 }
 
 uint32_t
 arc4random(void)
 {
-    return (uint32_t)arc4_next();
-}
-
-void
-arc4random_buf(void *buf, size_t nbytes)
-{
-    unsigned char *p = (unsigned char *)buf;
-    while (nbytes >= 4) {
-        uint32_t val = arc4random();
-        memcpy(p, &val, 4);
-        p += 4;
-        nbytes -= 4;
-    }
-    if (nbytes > 0) {
-        uint32_t val = arc4random();
-        memcpy(p, &val, nbytes);
-    }
+    uint32_t value;
+    arc4random_buf(&value, sizeof(value));
+    return value;
 }
 
 uint32_t
@@ -381,7 +318,7 @@ arc4random_uniform(uint32_t upper_bound)
         return 0;
 
     /* Avoid modulo bias */
-    min = (uint32_t)(-(int32_t)upper_bound) % upper_bound;
+    min = (uint32_t)(0U - upper_bound) % upper_bound;
     for (;;) {
         r = arc4random();
         if (r >= min)
