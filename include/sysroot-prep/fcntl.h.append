@@ -65,7 +65,13 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define openat openat64
+#endif
 int openat(int dirfd, const char *pathname, int flags, ...);
+#if defined(_LARGEFILE64_SOURCE)
+int openat64(int dirfd, const char *pathname, int flags, ...);
+#endif
 
 /* posix_fallocate — POSIX 2008. GCC 15.2's gcc/cp/module.cc calls it
  * unconditionally. Solaris 7 lacks it; libsolcompat implements via

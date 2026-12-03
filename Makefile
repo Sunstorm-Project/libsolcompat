@@ -9,11 +9,11 @@
 # Install targets:
 #   make install                     — traditional install to PREFIX
 #   make install-headers SYSROOT=    — headers only (for bootstrap / fixincludes timing)
-#   make install-runtime SYSROOT=    — libsolcompat.so.1 + symlinks (target runtime)
+#   make install-runtime SYSROOT=    — libsolcompat.so.2 + symlinks (target runtime)
 #   make install-dev     SYSROOT=    — libsolcompat.a + headers (build-system dev)
 #   make install-toolchain SYSROOT=  — install-runtime + install-dev (fat sysroot)
 #
-# Linkage model: libsolcompat ships as a shared library (libsolcompat.so.1)
+# Linkage model: libsolcompat ships as a shared library (libsolcompat.so.2)
 # on Solaris targets. The .so carries DT_NEEDED for libsocket/libnsl/libresolv/
 # libm/libc, so consumers get transitive deps automatically. The .a is a
 # bootstrap fallback for the toolchain build and for any static-link
@@ -33,8 +33,8 @@ LIBDIR    = $(PREFIX)/lib
 INCDIR    = $(PREFIX)/include/solcompat
 DOCDIR    = $(PREFIX)/share/doc/solcompat
 
-SONAME    = libsolcompat.so.1
-SOVERSION = 1.0.0
+SONAME    = libsolcompat.so.2
+SOVERSION = 2.0.0
 
 # Source files
 SRCS = src/snprintf.c \
@@ -109,7 +109,7 @@ check: libsolcompat.a
 # Installed-header contract; SYSROOT must be a disposable target sysroot.
 check-clock-sysroot: all
 	CC="$(CC)" CXX="$(CXX)" NM="$(NM)" CFLAGS="$(CFLAGS)" \
-	 SYSROOT="$(SYSROOT)" sh tests/check_clock_sysroot.sh
+	 SYSROOT="$(SYSROOT)" LIB="./$(SONAME)" sh tests/check_clock_sysroot.sh
 
 # Run after check-clock-sysroot, on Solaris 7 (native or QEMU).
 test-clock-sysroot: check-clock-sysroot
@@ -147,6 +147,37 @@ test-followup: check-followup
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_followup_single
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/spawn_cxx
 	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_spawn_threads
+
+# Random-provider protocol/error regressions and both filesystem ABIs.
+# Compile against the freshly installed target headers (including include-fixed
+# refresh), then run these binaries on Solaris 7.
+check-random-fs: all
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o tests/test_random_io tests/test_random_io.c ./$(SONAME) -lsocket -lnsl -lrt
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o tests/test_random_socket tests/test_random_socket.c ./$(SONAME) -lsocket -lnsl -lrt
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o tests/test_random_socket_threaded tests/test_random_socket.c ./$(SONAME) -lsocket -lnsl -lrt -lpthread
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Werror=implicit-function-declaration -o tests/random_header tests/random_header.c ./$(SONAME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -x c++ -c tests/random_header.c -o tests/random_header_cxx.o
+	$(CC) $(CFLAGS) -o tests/random_header_cxx tests/random_header_cxx.o ./$(SONAME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DAUDIT_EXPLICIT_COMPAT -o tests/random_header_compat tests/random_header.c ./$(SONAME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -U_FILE_OFFSET_BITS -D_FILE_OFFSET_BITS=32 -o tests/test_fs_native tests/test_fs_at.c ./$(SONAME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -U_FILE_OFFSET_BITS -D_FILE_OFFSET_BITS=64 -o tests/test_fs_large tests/test_fs_at.c ./$(SONAME)
+	@for bits in 32 64; do for lang in c c++; do \
+		$(CC) $(CPPFLAGS) $(CFLAGS) -U_FILE_OFFSET_BITS -D_FILE_OFFSET_BITS=$$bits -x "$$lang" -c tests/fs_header.c -o tests/fs_header.o && \
+		$(CC) $(CFLAGS) -o "tests/fs_header-$$bits-$$lang" tests/fs_header.o ./$(SONAME) || exit 1; \
+	done; done
+
+test-random-fs: check-random-fs
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_random_io
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_random_socket
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_random_socket_threaded
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/random_header
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/random_header_cxx
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/random_header_compat
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_fs_native
+	LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH ./tests/test_fs_large
+	@for bits in 32 64; do for lang in c c++; do \
+		LD_LIBRARY_PATH=$(CURDIR):$$LD_LIBRARY_PATH "./tests/fs_header-$$bits-$$lang" || exit 1; \
+	done; done
 
 # Compile rules
 .SUFFIXES: .c .o .lo
@@ -449,8 +480,10 @@ test-snprintf-bounds: all
 # ====================================================================
 clean:
 	rm -f $(OBJS) $(PIC_OBJS) libsolcompat.a $(SONAME)
+	rm -f tests/fs_header.o tests/fs_header-32-c tests/fs_header-32-c++ tests/fs_header-64-c tests/fs_header-64-c++
+	rm -f tests/test_random_io tests/test_random_socket tests/test_random_socket_threaded tests/random_header tests/random_header_cxx tests/random_header_cxx.o tests/random_header_compat tests/test_fs_native tests/test_fs_large
 	rm -f tests/test_spawn_threads tests/test_followup tests/test_followup_single tests/spawn_cxx tests/spawn_cxx.o tests/test_canary_mix tests/test_audit tests/test_random_contract tests/test_all tests/test_snprintf_bounds tests/test_snprintf_bounds_libc_first tests/test_snprintf_bounds_static
 	rm -rf tests/gen
 
-.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot check-audit test-audit check-followup test-followup clean
+.PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot check-audit test-audit check-followup test-followup check-random-fs test-random-fs clean
 # cache-bust: 2026-04-17 — force sysroot rebuild after OCI cache poisoning with awk patch

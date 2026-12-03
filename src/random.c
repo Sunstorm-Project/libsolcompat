@@ -1,192 +1,171 @@
-/*
- * random.c — Cryptographic and general-purpose randomness for Solaris 7
- *
- * Solaris 7 has no /dev/urandom, no arc4random, no getentropy.
- * We use /dev/random (which does exist on some Solaris 7 installs
- * with the SUNWski package) or fall back to a combination of
- * gethrtime(), getpid(), and time() for seeding.
- *
- * For production cryptographic use, SUNWski should be installed.
- */
-
+/* Solaris 7 randomness from SUNWski devices or an EGD/prngd socket.
+ * Secure APIs never synthesize entropy unless the explicit development-only
+ * SOLCOMPAT_ALLOW_WEAK_RANDOM=1 option is set. */
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <time.h>
+#include <limits.h>
+#include <signal.h>
+#include <pthread.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-
-/* Solaris gethrtime for entropy mixing */
+#include <sys/syscall.h>
+/* Bootstrap may precede installation of the sysroot overlay. */
+#include "../sysroot-overlay/usr/include/sys/random.h"
 extern long long gethrtime(void);
-
-/*
- * EGD (Entropy Gathering Daemon) client.
- *
- * Solaris 7 ships no /dev/urandom and no /dev/random without SUNWski.
- * The SST toolchain installs `prngd` which exposes an EGD-protocol
- * Unix socket (default /var/run/egd-pool).  Python, OpenSSL, OpenSSH,
- * and anything else that calls getentropy / getrandom otherwise fails
- * loudly.  Read from the EGD socket so those callers get real entropy.
- *
- * EGD protocol (per draft-eastlake-randomness-04 / PRNGD docs):
- *   command 0x02 ("blocking read, arbitrary"):
- *     client -> server:  byte 0x02, byte count B (1..255)
- *     server -> client:  B bytes of random data (no length prefix)
- *
- *   NOTE: command 0x01 (non-blocking read) DOES prefix the reply with
- *   a length byte S which may be < B.  We use 0x02 so we always get
- *   exactly what we asked for, loop externally for counts > 255.
- *
- * Socket path override: SOLCOMPAT_EGD_SOCKET env var, else default
- * /var/run/egd-pool.
- */
+/* Solaris POSIX sigwait entry point (the default sigwait has a one-argument
+ * ABI). Its libc wrapper dispatches through libpthread when present. */
+extern int __posix_sigwait(const sigset_t *, int *);
+extern char *secure_getenv(const char *);
 #define EGD_DEFAULT_SOCKET "/var/run/egd-pool"
-#define EGD_MAX_REQUEST    255
+#define EGD_MAX_REQUEST 255
 
-static int
-egd_connect(void)
+/* Solaris 7 lacks MSG_NOSIGNAL. Block SIGPIPE only for this calling thread
+ * and LWP while writing the request; consume only a newly generated signal.
+ * Do not install a process-global signal handler or disturb a pending signal.
+ * Native mask capture also handles libc's no-op pthread_sigmask stub. */
+static int egd_write_request(int fd, const unsigned char request[2])
 {
-    const char *socket_path = getenv("SOLCOMPAT_EGD_SOCKET");
-    if (socket_path == NULL || *socket_path == '\0')
-        socket_path = EGD_DEFAULT_SOCKET;
-
-    int sock = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (sock < 0)
-        return -1;
-
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    /* Reject overflow — path too long means nonsense configuration. */
-    if (strlen(socket_path) >= sizeof(addr.sun_path)) {
-        close(sock);
-        errno = ENAMETOOLONG;
-        return -1;
+    sigset_t pipe_set, kernel_mask, thread_mask, pending;
+    size_t sent = 0;
+    int error = 0, had_pending;
+    if (syscall(SYS_sigprocmask, SIG_SETMASK, NULL, &kernel_mask) < 0) return -1;
+    thread_mask = kernel_mask;
+    if ((error = pthread_sigmask(SIG_SETMASK, NULL, &thread_mask)) != 0) { errno = error; return -1; }
+    sigemptyset(&pipe_set); sigaddset(&pipe_set, SIGPIPE);
+    if ((error = pthread_sigmask(SIG_BLOCK, &pipe_set, NULL)) != 0) { errno = error; return -1; }
+    if (syscall(SYS_sigprocmask, SIG_BLOCK, &pipe_set, NULL) < 0) { error = errno; goto restore; }
+    if (sigpending(&pending) < 0) { error = errno; goto restore; }
+    had_pending = sigismember(&pending, SIGPIPE) == 1;
+    while (sent < 2) {
+        ssize_t n = write(fd, request + sent, 2 - sent);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { error = n < 0 ? errno : EIO; break; }
+        sent += (size_t)n;
     }
-    strcpy(addr.sun_path, socket_path);
-
-    if (connect(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        int saved_errno = errno;
-        close(sock);
-        errno = saved_errno;
-        return -1;
-    }
-    return sock;
-}
-
-/*
- * Read exactly 'len' bytes from EGD socket.  Returns 0 on success,
- * -1 on any error (connection refused, short read, server returned
- * fewer bytes than requested).  Caller falls back to other sources
- * on failure.
- */
-static int
-egd_get_bytes(void *buf, size_t len)
-{
-    int sock = egd_connect();
-    if (sock < 0)
-        return -1;
-
-    unsigned char *output = (unsigned char *)buf;
-    while (len > 0) {
-        unsigned char request[2];
-        size_t chunk = len > EGD_MAX_REQUEST ? EGD_MAX_REQUEST : len;
-        request[0] = 0x02;                  /* blocking read */
-        request[1] = (unsigned char)chunk;
-
-        /* Send request — EGD expects both bytes in one write. */
-        if (write(sock, request, 2) != 2) {
-            close(sock);
-            return -1;
+    if (error == EPIPE && !had_pending) {
+        int received, rc;
+        /* The failed write generated SIGPIPE synchronously. Solaris libpthread
+         * may retain it in user-thread state, beyond the native timed wait. */
+        if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+            do { rc = __posix_sigwait(&pipe_set, &received); }
+            while (rc == EINTR);
         }
-
-        /* Command 0x02 reply is exactly `chunk` bytes of random data,
-         * no length prefix.  Read until we have them all; loop on EINTR
-         * and handle short reads explicitly. */
-        size_t got = 0;
+    }
+restore:
+    pthread_sigmask(SIG_SETMASK, &thread_mask, NULL);
+    syscall(SYS_sigprocmask, SIG_SETMASK, &kernel_mask, NULL);
+    if (error) { errno = error; return -1; }
+    return 0;
+}
+static int egd_connect(int nonblock)
+{
+    const char *path = secure_getenv("SOLCOMPAT_EGD_SOCKET");
+    struct sockaddr_un address;
+    int fd, error, bits;
+    if (!path || !*path) path = EGD_DEFAULT_SOCKET;
+    if (strlen(path) >= sizeof(address.sun_path)) { errno = ENAMETOOLONG; return -1; }
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) goto fail;
+    if (nonblock) {
+        bits = fcntl(fd, F_GETFL);
+        if (bits < 0 || fcntl(fd, F_SETFL, bits | O_NONBLOCK) < 0) goto fail;
+    }
+    memset(&address, 0, sizeof address); address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, path);
+    if (connect(fd, (struct sockaddr *)&address, sizeof address) < 0) goto fail;
+    return fd;
+fail:
+    error = errno;
+    if (nonblock && (error == EINPROGRESS || error == EWOULDBLOCK)) error = EAGAIN;
+    close(fd); errno = error; return -1;
+}
+static ssize_t egd_read(void *buf, size_t length, unsigned flags)
+{
+    int nonblock = !!(flags & GRND_NONBLOCK), error = 0;
+    int fd = egd_connect(nonblock);
+    unsigned char *out = buf;
+    size_t total = 0;
+    if (fd < 0) return -1;
+    while (total < length) {
+        size_t chunk = length - total, got = 0;
+        unsigned char request[2], available;
+        if (chunk > EGD_MAX_REQUEST) chunk = EGD_MAX_REQUEST;
+        request[0] = nonblock ? 1 : 2; request[1] = (unsigned char)chunk;
+        if (egd_write_request(fd, request) < 0) { error = errno; break; }
+        if (nonblock) {
+            ssize_t n;
+            do { n = read(fd, &available, 1); } while (n < 0 && errno == EINTR);
+            if (n != 1) { error = n < 0 ? errno : EIO; break; }
+            if (available > chunk) { error = EIO; break; }
+            if (!available) { error = EAGAIN; break; }
+            chunk = available;
+        }
         while (got < chunk) {
-            ssize_t r = read(sock, output + got, chunk - got);
-            if (r < 0) {
-                if (errno == EINTR) continue;
-                close(sock);
-                return -1;
-            }
-            if (r == 0) {
-                close(sock);
-                return -1;
-            }
-            got += (size_t)r;
+            ssize_t n = read(fd, out + total, chunk - got);
+            if (n < 0 && errno == EINTR && length <= 256) continue;
+            if (n <= 0) { error = n < 0 ? errno : EIO; break; }
+            got += (size_t)n; total += (size_t)n;
         }
-
-        output += chunk;
-        len -= chunk;
+        /* Nonblocking mode returns the available reply, never waits for
+         * another request or reconnects to fill the original length. */
+        if (error || nonblock) break;
     }
-
-    close(sock);
-    return 0;
+    close(fd);
+    if (total) return (ssize_t)total;
+    errno = error ? error : EIO; return -1;
 }
-
-/*
- * explicit_bzero — guaranteed to not be optimized away
- */
-void
-explicit_bzero(void *s, size_t n)
+static ssize_t provider_read(void *buf, size_t length, unsigned flags)
 {
-    volatile unsigned char *p = (volatile unsigned char *)s;
-    while (n--)
-        *p++ = 0;
-}
-
-/*
- * Read exactly 'len' bytes from an fd, retrying on EINTR.
- */
-static int
-read_all(int fd, void *buf, size_t len)
-{
-    unsigned char *p = (unsigned char *)buf;
-    while (len > 0) {
-        ssize_t r = read(fd, p, len);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (r == 0) return -1;
-        p += r;
-        len -= (size_t)r;
-    }
-    return 0;
-}
-
-/* Read directly from a provider, with no process-global fd or PRNG state.
- * Per-call descriptors eliminate the shared fd race and persistent fd
- * leak. There is no inherited generator state or cached initial failure. */
-static int
-get_random_bytes(void *buf, size_t len)
-{
-    int fd, rc, saved_errno;
-    if (len == 0)
-        return 0;
-    fd = open("/dev/urandom", O_RDONLY);
-    if (fd < 0)
-        fd = open("/dev/random", O_RDONLY);
+    int fd, error, open_flags = O_RDONLY;
+    ssize_t n;
+    if (flags & GRND_NONBLOCK) open_flags |= O_NONBLOCK;
+    fd = open(flags & GRND_RANDOM ? "/dev/random" : "/dev/urandom", open_flags);
+    if (fd < 0 && errno == EINTR) return -1;
+    if (fd < 0 && !(flags & GRND_RANDOM)) fd = open("/dev/random", open_flags);
+    if (fd < 0 && errno == EINTR) return -1;
     if (fd >= 0) {
-        rc = read_all(fd, buf, len);
-        saved_errno = errno;
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { error = errno; close(fd); errno = error; return -1; }
+        do { n = read(fd, buf, length); }
+        while (n < 0 && errno == EINTR && length <= 256 && !(flags & GRND_RANDOM));
+        error = n == 0 ? EIO : errno;
         close(fd);
-        errno = saved_errno;
-        if (rc == 0)
-            return 0;
+        if (n > 0) return n;
+        errno = error;
+        if (error == EFAULT || error == EINTR || error == EAGAIN || (flags & GRND_RANDOM)) return -1;
     }
-    return egd_get_bytes(buf, len);
+    if (flags & GRND_RANDOM) {
+        if (errno == ENOENT || errno == ENODEV || errno == ENXIO) errno = ENOTSUP;
+        return -1;
+    }
+    return egd_read(buf, length, flags);
+}
+static int get_random_bytes(void *buf, size_t length)
+{
+    size_t done = 0;
+    while (done < length) {
+        ssize_t n = provider_read((char *)buf + done, length - done, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        done += (size_t)n;
+    }
+    return 0;
+}
+void explicit_bzero(void *s, size_t n)
+{
+    volatile unsigned char *p = s;
+    while (n--) *p++ = 0;
 }
 
 static int
 allow_weak_random(void)
 {
-    const char *value = getenv("SOLCOMPAT_ALLOW_WEAK_RANDOM");
+    const char *value = secure_getenv("SOLCOMPAT_ALLOW_WEAK_RANDOM");
     return value != NULL && strcmp(value, "1") == 0;
 }
 
@@ -199,16 +178,11 @@ static void
 fallback_random_bytes(void *buf, size_t len)
 {
     unsigned char *p = (unsigned char *)buf;
-    static int seeded = 0;
-    static unsigned long state;
+    unsigned long state;
+    long long hr = gethrtime();
     size_t i;
-
-    if (!seeded) {
-        long long hr = gethrtime();
-        state = (unsigned long)hr ^ (unsigned long)getpid() ^
-                (unsigned long)time(NULL) ^ (unsigned long)&state;
-        seeded = 1;
-    }
+    state = (unsigned long)hr ^ (unsigned long)((unsigned long long)hr >> 32) ^
+            (unsigned long)getpid() ^ (unsigned long)time(NULL) ^ (unsigned long)(size_t)&state;
 
     for (i = 0; i < len; i++) {
         /* Simple LCG — not crypto grade */
@@ -225,6 +199,7 @@ getentropy(void *buffer, size_t length)
         return -1;
     }
 
+    if (length && buffer == NULL) { errno = EFAULT; return -1; }
     if (get_random_bytes(buffer, length) == 0)
         return 0;
 
@@ -246,6 +221,7 @@ getentropy(void *buffer, size_t length)
      * The right remediation is to ship SUNWski or a userspace RNG;
      * libsolcompat refuses to paper over its absence with an LCG.
      */
+    if (errno == EFAULT) return -1;
     if (allow_weak_random()) {
         fallback_random_bytes(buffer, length);
         return 0;
@@ -254,34 +230,28 @@ getentropy(void *buffer, size_t length)
     return -1;
 }
 
-/*
- * getrandom — Linux 3.17 syscall interface. Solaris 7 has no equivalent.
- * We delegate to get_random_bytes() (which tries /dev/urandom, /dev/random,
- * then the EGD pool) and ignore the flags — all three (GRND_NONBLOCK,
- * GRND_RANDOM, GRND_INSECURE) are approximately satisfied because every
- * source we use is non-blocking and kernel-pseudo-random.  Returns the
- * number of bytes written, or -1 / errno on error.
- *
- * gnulib's getrandom.c and many packages (bash, coreutils, Python,
- * git, openssl, openssh, gettext, sudo, wget) include <sys/random.h>
- * unconditionally and call this.  Python in particular calls it during
- * interpreter init for hash randomization; returning a weak LCG there
- * is the same cryptographic footgun described on getentropy above, so
- * we fail loudly rather than silently substitute.
- */
+/* getrandom emulation with Linux flag validation and partial results. EGD nonblocking
+ * requests use command 1 with nonblocking transport, not just its no-entropy-
+ * wait protocol. GRND_RANDOM requires the native random device. INSECURE is
+ * accepted but still uses a secure provider; it does not enable weak output. */
 ssize_t
 getrandom(void *buf, size_t buflen, unsigned int flags)
 {
-    (void)flags;
-    if (get_random_bytes(buf, buflen) == 0)
-        return (ssize_t)buflen;
-
-    if (allow_weak_random()) {
-        fallback_random_bytes(buf, buflen);
-        return (ssize_t)buflen;
+    ssize_t result;
+    if ((flags & ~(GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE)) ||
+        ((flags & GRND_RANDOM) && (flags & GRND_INSECURE))) { errno = EINVAL; return -1; }
+    if (!buflen) return 0;
+    if (!buf) { errno = EFAULT; return -1; }
+    if (buflen > ((size_t)-1 >> 1)) buflen = (size_t)-1 >> 1;
+    /* INSECURE may relax entropy readiness, never request a new wait.
+     * We still require provider bytes, but use nonblocking transport. */
+    result = provider_read(buf, buflen, flags | ((flags & GRND_INSECURE) ? GRND_NONBLOCK : 0));
+    if (result >= 0) return result;
+    if (errno == EINTR || errno == EAGAIN || errno == EFAULT || errno == ENOTSUP) return -1;
+    if (allow_weak_random() && !(flags & GRND_RANDOM)) {
+        fallback_random_bytes(buf, buflen); return (ssize_t)buflen;
     }
-    errno = EIO;
-    return -1;
+    errno = EIO; return -1;
 }
 
 /* arc4random has no error return. Consume provider bytes directly instead

@@ -8,6 +8,7 @@ CXX=${CXX:-g++}
 NM=${NM:-nm}
 MAKE=${MAKE:-make}
 OUT=${OUT:-tests/gen/clock}
+LIB=${LIB:-./libsolcompat.so.2}
 mkdir -p "$OUT"
 $MAKE install-headers SYSROOT="$SYSROOT"
 $MAKE install-headers SYSROOT="$SYSROOT"
@@ -23,6 +24,6 @@ for lang in c c++; do
     $NM -u "$OUT/clock-$lang.o" > "$OUT/clock-$lang.symbols"
     grep ' U solcompat_clock_gettime$' "$OUT/clock-$lang.symbols"
     grep ' U solcompat_clock_getres$' "$OUT/clock-$lang.symbols"
-    $compiler ${CFLAGS:-} --sysroot="$SYSROOT" "$OUT/clock-$lang.o" \
-        -lrt ./libsolcompat.so.1 -o "$OUT/clock-$lang"
+    $CC ${CFLAGS:-} --sysroot="$SYSROOT" "$OUT/clock-$lang.o" \
+        -lrt "$LIB" -o "$OUT/clock-$lang"
 done

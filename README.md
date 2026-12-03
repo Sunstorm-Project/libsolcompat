@@ -64,16 +64,16 @@ gmake install DESTDIR=/path/to/staging PREFIX=/opt/sst
 
 This installs:
 - `lib/libsolcompat.a` — static library
-- `lib/libsolcompat.so.1` — shared library
+- `lib/libsolcompat.so.2` — shared library
 - `include/solcompat/*.h` — implementation headers for the solcompat-extension API
 
-Separately, `make install-headers` applies the `sysroot-overlay/` and `sysroot-prep/` trees to the cross-sysroot so pristine Solaris 7 headers gain POSIX/C99 declarations that the libsolcompat `.a`/`.so.1` back at link time. This is driven by `toolchain/bootstrap.sh` in the sst-build-pipeline and is not normally invoked standalone.
+Separately, `make install-headers` applies the `sysroot-overlay/` and `sysroot-prep/` trees to the cross-sysroot so pristine Solaris 7 headers gain POSIX/C99 declarations that the libsolcompat `.a`/`.so.2` back at link time. This is driven by `toolchain/bootstrap.sh` in the sst-build-pipeline and is not normally invoked standalone.
 
 ## Usage
 
 ### Cross-compile (sst-build-pipeline)
 
-The pipeline's `toolchain/bootstrap.sh` runs `make install-headers` into the writable sysroot and links `libsolcompat.so.1` into `cc1`'s `DT_NEEDED` via `patches.sh` Patch 7 (`LIB_SPEC`). No per-package configuration is needed; every target binary picks up libsolcompat automatically.
+The pipeline's `toolchain/bootstrap.sh` runs `make install-headers` into the writable sysroot and links `libsolcompat.so.2` into `cc1`'s `DT_NEEDED` via `patches.sh` Patch 7 (`LIB_SPEC`). No per-package configuration is needed; every target binary picks up libsolcompat automatically.
 
 ### Selective
 
@@ -88,7 +88,7 @@ The pipeline's `toolchain/bootstrap.sh` runs `make install-headers` into the wri
 
 Three jobs:
 
-1. **cross-compile** — Pulls toolchain image, builds `libsolcompat.a` and `libsolcompat.so.1`, verifies symbol table.
+1. **cross-compile** — Pulls toolchain image, builds `libsolcompat.a` and `libsolcompat.so.2`, verifies symbol table.
 
 2. **qemu-test** — Cross-compiles test binary, boots Solaris 7 VM via QEMU, transfers and runs `test_all` natively.
 
@@ -104,6 +104,20 @@ The SST build pipeline includes `scripts/audit-posix-coverage.sh` which compares
   --libsolcompat /path/to/libsolcompat \
   --nm /opt/cross/bin/sparc-sun-solaris2.7-nm
 ```
+
+## ABI 2 rebuild requirement
+
+ABI 2 corrects the native/large-file filesystem calling conventions. Bare
+`openat` and `fstatat` use native `off_t`/`struct stat`; 64-bit file-offset
+consumers use `openat64`/`fstatat64` through the installed headers. There are
+no aliases retaining the former broken calling convention.
+
+The runtime SONAME is `libsolcompat.so.2`. Do not create a `.so.1` compatibility
+symlink. Rebuild the prepared sysroot, toolchain/runtime libraries and affected
+packages together; reject old `libsolcompat.so.1` dependencies in the rebuilt
+artifacts. Existing distribution/package pins have not been advanced by this
+local audit. The old pipeline's hardcoded `.so.1` paths must be migrated before
+shipping ABI 2; see the audit report.
 
 ## Testing
 
@@ -129,7 +143,7 @@ It selects the generated headers ahead of bootstrap `include-fixed` and
 verifies references to `solcompat_clock_gettime` and `solcompat_clock_getres`.
 Native `-lrt` deliberately precedes libsolcompat. On Solaris 7, run
 `gmake test-clock-sysroot` with the same variables, or transfer the two
-`tests/gen/clock/clock-*` executables and `libsolcompat.so.1` to an isolated
+`tests/gen/clock/clock-*` executables and `libsolcompat.so.2` to an isolated
 target directory and run with that directory in `LD_LIBRARY_PATH`.
 The runtime check covers all four advertised clock IDs, resolutions,
 monotonic advancement and `EINVAL` for invalid IDs. Thread CPU time retains
@@ -143,7 +157,7 @@ For pipeline integration, advance `sst-build-pipeline`'s `libs/libsolcompat`
 submodule from `0f424d9ec637d76ac9f531b6aa7f0f1130b082f0` to the fix, rebuild
 the prepared sysroot, and apply its existing append-to-`include-fixed`
 mirroring step before rebuilding consumers. Updating only `SSTlsolc`'s
-`/opt/sst/lib/libsolcompat.so.1` cannot fix already compiled native clock
+`/opt/sst/lib/libsolcompat.so.2` cannot fix already compiled native clock
 references: the correction is in the build headers. The runtime package
 also owns explicit `solcompat/*.h` headers, which already provide these
 redirects. No release pin or publication changes are made by this fix.
@@ -151,6 +165,8 @@ redirects. No release pin or publication changes are made by this fix.
 Audit edge regressions can be built with `make check-audit` and run on
 Solaris 7 with `make test-audit`. The follow-up spawn, threading, memory-stream
 and float-step checks use `make check-followup` / `make test-followup`.
+The random-provider and filesystem ABI cases use `make check-random-fs` /
+`make test-random-fs`, with freshly installed target headers selected.
 See the [audit report](docs/audit-2026-12-02.md)
 for reproduced bugs, entropy-provider requirements and remaining limitations.
 

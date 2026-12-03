@@ -35,12 +35,19 @@ extern "C" {
 #define AT_REMOVEDIR         0x200
 #endif
 #ifndef AT_EACCESS
-#define AT_EACCESS           0x200
+#define AT_EACCESS           0x010
 #endif
 #ifndef AT_SYMLINK_FOLLOW
 #define AT_SYMLINK_FOLLOW    0x400
 #endif
 
+/* Select the large-file entry point when the caller uses that layout. */
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define fstatat fstatat64
+#endif
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define openat openat64
+#endif
 int openat(int dirfd, const char *pathname, int flags, ...);
 
 int mkdirat(int dirfd, const char *pathname, mode_t mode);

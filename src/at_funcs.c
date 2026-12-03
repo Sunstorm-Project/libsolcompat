@@ -11,15 +11,18 @@
  *   6. Unlock mutex
  *
  * This is safe for single-threaded code.  Multi-threaded code gets
- * serialized through the mutex, which is correct but slow.
+ * serialized among these wrappers. External relative-path operations
+ * and chdir calls can still observe or race the process-wide cwd.
  */
 
-/* Must be defined BEFORE any includes so that stat/lstat/fstat become
- * stat64/lstat64/fstat64 and struct stat becomes struct stat64.
- * All callers (GNU coreutils, tar, etc.) are compiled with this flag,
- * so their struct stat is actually struct stat64.  We must match.  */
-#define _FILE_OFFSET_BITS 64
+/* Export the native ABI under standard names and large-file APIs under
+ * explicit 64-bit names. ABI 2 requires rebuilding affected consumers. */
+#ifdef _FILE_OFFSET_BITS
+#undef _FILE_OFFSET_BITS
+#endif
+#define _FILE_OFFSET_BITS 32
 #define _LARGEFILE_SOURCE 1
+#define _LARGEFILE64_SOURCE 1
 
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -31,6 +34,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <pthread.h>
+#include <limits.h>
 
 /* Forward declarations for our own functions */
 extern int solcompat_snprintf(char *, size_t, const char *, ...);
@@ -53,6 +57,9 @@ extern size_t strlcpy(char *, const char *, size_t);
 #endif
 
 /* Check if dirfd represents "current working directory" */
+#ifndef AT_EACCESS
+#define AT_EACCESS 0x10
+#endif
 #define IS_AT_FDCWD(fd) ((fd) == AT_FDCWD || (fd) == AT_FDCWD_LINUX)
 
 static pthread_mutex_t at_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -82,8 +89,10 @@ at_enter(int dirfd, const char *path)
 
     if (!IS_AT_FDCWD(dirfd)) {
         if (fchdir(dirfd) < 0) {
+            int error = errno;
             close(saved_fd);
             pthread_mutex_unlock(&at_mutex);
+            errno = error;
             return -1;
         }
     }
@@ -91,14 +100,17 @@ at_enter(int dirfd, const char *path)
     return saved_fd;
 }
 
-static void
+static int
 at_leave(int saved_fd)
 {
+    int error = errno, result = 0;
     if (saved_fd >= 0) {
-        fchdir(saved_fd);
+        if (fchdir(saved_fd) < 0) { error = errno; result = -1; }
         close(saved_fd);
     }
     pthread_mutex_unlock(&at_mutex);
+    errno = error;
+    return result;
 }
 
 /*
@@ -112,7 +124,7 @@ at_leave(int saved_fd)
 static int
 resolve_dirfd_path(int dirfd, char *buf, size_t bufsiz)
 {
-    int saved;
+    int saved, error;
     char *p;
 
     saved = open(".", O_RDONLY);
@@ -120,39 +132,62 @@ resolve_dirfd_path(int dirfd, char *buf, size_t bufsiz)
         return -1;
 
     if (fchdir(dirfd) < 0) {
-        close(saved);
-        return -1;
+        error = errno; close(saved); errno = error; return -1;
     }
 
-    p = getcwd(buf, bufsiz);
-
-    fchdir(saved);
-    close(saved);
-
+    p = getcwd(buf, bufsiz); error = errno;
+    if (fchdir(saved) < 0) { p = NULL; error = errno; }
+    close(saved); errno = error;
     return (p != NULL) ? 0 : -1;
 }
 
-int
-openat(int dirfd, const char *pathname, int flags, ...)
+static int
+openat_common(int dirfd, const char *pathname, int flags, mode_t mode, int large)
 {
-    int saved, result;
-    mode_t mode = 0;
-
-    if (flags & O_CREAT) {
-        va_list ap;
-        va_start(ap, flags);
-        mode = (mode_t)va_arg(ap, int);
-        va_end(ap);
-    }
-
+    int saved, result, error, kernel_flags;
+    /* Solaris 7 has no atomic final-component O_NOFOLLOW support. */
+    if (flags & O_NOFOLLOW) { errno = ENOTSUP; return -1; }
+    /* Do not truncate/create a file while emulating a directory check.
+     * The read-only form uses NONBLOCK so a FIFO cannot hang before fstat. */
+    if ((flags & O_DIRECTORY) && ((flags & O_ACCMODE) != O_RDONLY ||
+        (flags & (O_CREAT|O_TRUNC)))) { errno = ENOTSUP; return -1; }
+    kernel_flags = flags & ~(O_CLOEXEC|O_DIRECTORY);
+    if (flags & O_DIRECTORY) kernel_flags |= O_NONBLOCK;
     saved = at_enter(dirfd, pathname);
-    if (saved < 0)
-        return -1;
-
-    result = open(pathname, flags, mode);
-
-    at_leave(saved);
+    if (saved < 0) return -1;
+    result = large ? open64(pathname, kernel_flags, mode) : open(pathname, kernel_flags, mode);
+    if (result >= 0 && (flags & O_DIRECTORY)) {
+        struct stat64 st;
+        error = 0;
+        if (fstat64(result, &st) < 0) error = errno;
+        else if (!S_ISDIR(st.st_mode)) error = ENOTDIR;
+        if (error) { close(result); result = -1; errno = error; }
+    }
+    if (result >= 0 && (flags & O_DIRECTORY) && !(flags & O_NONBLOCK)) {
+        int bits = fcntl(result, F_GETFL);
+        if (bits < 0 || fcntl(result, F_SETFL, bits & ~O_NONBLOCK) < 0) {
+            error = errno; close(result); result = -1; errno = error;
+        }
+    }
+    if (result >= 0 && (flags & O_CLOEXEC) && fcntl(result, F_SETFD, FD_CLOEXEC) < 0) {
+        error = errno; close(result); result = -1; errno = error;
+    }
+    if (at_leave(saved) < 0) {
+        error = errno; if (result >= 0) close(result); errno = error; return -1;
+    }
     return result;
+}
+int openat(int dirfd, const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
+    return openat_common(dirfd, pathname, flags, mode, 0);
+}
+int openat64(int dirfd, const char *pathname, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = (mode_t)va_arg(ap, int); va_end(ap); }
+    return openat_common(dirfd, pathname, flags, mode, 1);
 }
 
 int
@@ -166,7 +201,7 @@ mkdirat(int dirfd, const char *pathname, mode_t mode)
 
     result = mkdir(pathname, mode);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
 
@@ -190,32 +225,36 @@ renameat(int olddirfd, const char *oldpath,
 
     /* Resolve old path */
     if (oldpath[0] == '/' || IS_AT_FDCWD(olddirfd)) {
-        strlcpy(old_full, oldpath, sizeof(old_full));
+        if (strlcpy(old_full, oldpath, sizeof old_full) >= sizeof old_full) goto too_long;
     } else {
         char dirpath[1024];
         if (resolve_dirfd_path(olddirfd, dirpath, sizeof(dirpath)) < 0) {
             pthread_mutex_unlock(&at_mutex);
             return -1;
         }
-        solcompat_snprintf(old_full, sizeof(old_full), "%s/%s", dirpath, oldpath);
+        if (solcompat_snprintf(old_full, sizeof old_full, "%s/%s", dirpath, oldpath) >= (int)sizeof old_full) goto too_long;
     }
 
     /* Resolve new path */
     if (newpath[0] == '/' || IS_AT_FDCWD(newdirfd)) {
-        strlcpy(new_full, newpath, sizeof(new_full));
+        if (strlcpy(new_full, newpath, sizeof new_full) >= sizeof new_full) goto too_long;
     } else {
         char dirpath[1024];
         if (resolve_dirfd_path(newdirfd, dirpath, sizeof(dirpath)) < 0) {
             pthread_mutex_unlock(&at_mutex);
             return -1;
         }
-        solcompat_snprintf(new_full, sizeof(new_full), "%s/%s", dirpath, newpath);
+        if (solcompat_snprintf(new_full, sizeof new_full, "%s/%s", dirpath, newpath) >= (int)sizeof new_full) goto too_long;
     }
 
     result = rename(old_full, new_full);
     pthread_mutex_unlock(&at_mutex);
 
     return result;
+too_long:
+    pthread_mutex_unlock(&at_mutex);
+    errno = ENAMETOOLONG;
+    return -1;
 }
 
 int
@@ -223,6 +262,7 @@ unlinkat(int dirfd, const char *pathname, int flags)
 {
     int saved, result;
 
+    if (flags & ~AT_REMOVEDIR) { errno = EINVAL; return -1; }
     saved = at_enter(dirfd, pathname);
     if (saved < 0)
         return -1;
@@ -232,7 +272,7 @@ unlinkat(int dirfd, const char *pathname, int flags)
     else
         result = unlink(pathname);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
 
@@ -241,6 +281,7 @@ fstatat(int dirfd, const char *pathname, struct stat *buf, int flags)
 {
     int saved, result;
 
+    if (flags & ~AT_SYMLINK_NOFOLLOW) { errno = EINVAL; return -1; }
     saved = at_enter(dirfd, pathname);
     if (saved < 0)
         return -1;
@@ -250,9 +291,29 @@ fstatat(int dirfd, const char *pathname, struct stat *buf, int flags)
     else
         result = stat(pathname, buf);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
+
+int
+fstatat64(int dirfd, const char *pathname, struct stat64 *buf, int flags)
+{
+    int saved, result;
+
+    if (flags & ~AT_SYMLINK_NOFOLLOW) { errno = EINVAL; return -1; }
+    saved = at_enter(dirfd, pathname);
+    if (saved < 0)
+        return -1;
+
+    if (flags & AT_SYMLINK_NOFOLLOW)
+        result = lstat64(pathname, buf);
+    else
+        result = stat64(pathname, buf);
+
+    if (at_leave(saved) < 0) return -1;
+    return result;
+}
+
 
 int
 fchownat(int dirfd, const char *pathname,
@@ -260,6 +321,7 @@ fchownat(int dirfd, const char *pathname,
 {
     int saved, result;
 
+    if (flags & ~AT_SYMLINK_NOFOLLOW) { errno = EINVAL; return -1; }
     saved = at_enter(dirfd, pathname);
     if (saved < 0)
         return -1;
@@ -269,7 +331,7 @@ fchownat(int dirfd, const char *pathname,
     else
         result = chown(pathname, owner, group);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
 
@@ -277,7 +339,8 @@ int
 fchmodat(int dirfd, const char *pathname, mode_t mode, int flags)
 {
     int saved, result;
-    (void)flags;  /* AT_SYMLINK_NOFOLLOW not possible with chmod on Solaris 7 */
+    if (flags & ~AT_SYMLINK_NOFOLLOW) { errno = EINVAL; return -1; }
+    if (flags) { errno = ENOTSUP; return -1; }
 
     saved = at_enter(dirfd, pathname);
     if (saved < 0)
@@ -285,7 +348,7 @@ fchmodat(int dirfd, const char *pathname, mode_t mode, int flags)
 
     result = chmod(pathname, mode);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
 
@@ -301,7 +364,7 @@ readlinkat(int dirfd, const char *pathname, char *buf, size_t bufsiz)
 
     result = readlink(pathname, buf, bufsiz);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
 
@@ -316,7 +379,7 @@ symlinkat(const char *target, int newdirfd, const char *linkpath)
 
     result = symlink(target, linkpath);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
 
@@ -327,45 +390,51 @@ linkat(int olddirfd, const char *oldpath,
     char old_full[1024], new_full[1024];
     int result;
 
-    (void)flags;
+    if (flags & ~AT_SYMLINK_FOLLOW) { errno = EINVAL; return -1; }
+    if (flags) { errno = ENOTSUP; return -1; }
 
     pthread_mutex_lock(&at_mutex);
 
     /* Resolve old path */
     if (oldpath[0] == '/' || IS_AT_FDCWD(olddirfd)) {
-        strlcpy(old_full, oldpath, sizeof(old_full));
+        if (strlcpy(old_full, oldpath, sizeof old_full) >= sizeof old_full) goto too_long;
     } else {
         char dirpath[1024];
         if (resolve_dirfd_path(olddirfd, dirpath, sizeof(dirpath)) < 0) {
             pthread_mutex_unlock(&at_mutex);
             return -1;
         }
-        solcompat_snprintf(old_full, sizeof(old_full), "%s/%s", dirpath, oldpath);
+        if (solcompat_snprintf(old_full, sizeof old_full, "%s/%s", dirpath, oldpath) >= (int)sizeof old_full) goto too_long;
     }
 
     /* Resolve new path */
     if (newpath[0] == '/' || IS_AT_FDCWD(newdirfd)) {
-        strlcpy(new_full, newpath, sizeof(new_full));
+        if (strlcpy(new_full, newpath, sizeof new_full) >= sizeof new_full) goto too_long;
     } else {
         char dirpath[1024];
         if (resolve_dirfd_path(newdirfd, dirpath, sizeof(dirpath)) < 0) {
             pthread_mutex_unlock(&at_mutex);
             return -1;
         }
-        solcompat_snprintf(new_full, sizeof(new_full), "%s/%s", dirpath, newpath);
+        if (solcompat_snprintf(new_full, sizeof new_full, "%s/%s", dirpath, newpath) >= (int)sizeof new_full) goto too_long;
     }
 
     result = link(old_full, new_full);
     pthread_mutex_unlock(&at_mutex);
 
     return result;
+too_long:
+    pthread_mutex_unlock(&at_mutex);
+    errno = ENAMETOOLONG;
+    return -1;
 }
 
 int
 faccessat(int dirfd, const char *pathname, int mode, int flags)
 {
     int saved, result;
-    (void)flags;  /* AT_EACCESS not supportable */
+    if (flags & ~(AT_EACCESS|AT_SYMLINK_NOFOLLOW)) { errno = EINVAL; return -1; }
+    if (flags) { errno = ENOTSUP; return -1; }
 
     saved = at_enter(dirfd, pathname);
     if (saved < 0)
@@ -373,6 +442,6 @@ faccessat(int dirfd, const char *pathname, int mode, int flags)
 
     result = access(pathname, mode);
 
-    at_leave(saved);
+    if (at_leave(saved) < 0) return -1;
     return result;
 }
