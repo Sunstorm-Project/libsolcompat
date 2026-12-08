@@ -1,0 +1,13 @@
+# Package traits — SSTlsolc-dev (build-system only)
+# Static archive for cross-build sysroot. Filtered from release uploads.
+workload_profileable=no
+loop_heavy=no
+threads_self_managed=no
+alias_clean=yes
+alignment_clean=yes
+strict_fp=no
+mp_candidate=no
+large_locality_sensitive=no
+vis_beneficial=no
+expected_outputs=system_library,data
+publish=no
