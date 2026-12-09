@@ -16,7 +16,7 @@
  *   from two threads concurrently is undefined behaviour (same as libc).
  *
  * Link requirement:
- *   fclose/fflush interposition uses dlsym(RTLD_NEXT).  Callers must
+ *   fclose/fflush interposition resolves native libc functions. Callers must
  *   link with -ldl.
  */
 
@@ -96,7 +96,7 @@ ssize_t _write(int fd, const void *buf, size_t size)
     return n;
 }
 
-/* Pointers to the real libc fclose/fflush, resolved once via RTLD_NEXT */
+/* Native libc stdio entry points, resolved once on demand. */
 static int (*real_fileno)(FILE *);
 static int (*real_fclose)(FILE *) = NULL;
 static int (*real_fflush)(FILE *) = NULL;
@@ -114,20 +114,25 @@ static void ensure_real_fns(void)
     /* Solaris 7 libc's pthread_once stub does not invoke its callback
      * without libpthread. Its mutex stubs are harmless in that single-
      * threaded case; with libpthread this also serializes lazy dlsym. */
+    static void *libc;
     pthread_mutex_lock(&real_fns_lock);
+    /* RTLD_NEXT skips libc when the application loaded it before libsolcompat. */
+    if (libc == NULL)
+        libc = dlopen("libc.so.1", RTLD_LAZY | RTLD_LOCAL);
+    void *native = libc ? libc : RTLD_NEXT;
     if (real_fclose == NULL)
-        real_fclose = (int (*)(FILE *))dlsym(RTLD_NEXT, "fclose");
+        real_fclose = (int (*)(FILE *))dlsym(native, "fclose");
     if (real_fflush == NULL)
-        real_fflush = (int (*)(FILE *))dlsym(RTLD_NEXT, "fflush");
+        real_fflush = (int (*)(FILE *))dlsym(native, "fflush");
     if (real_fseek == NULL) {
-        real_freopen = dlsym(RTLD_NEXT, "freopen");
-        real_freopen64 = dlsym(RTLD_NEXT, "freopen64");
-        real_fileno = dlsym(RTLD_NEXT, "fileno");
-        real_fseek = dlsym(RTLD_NEXT, "fseek");
-        real_fseeko = dlsym(RTLD_NEXT, "fseeko");
-        real_fseeko64 = dlsym(RTLD_NEXT, "fseeko64");
-        real_fsetpos = dlsym(RTLD_NEXT, "fsetpos");
-        real_fsetpos64 = dlsym(RTLD_NEXT, "fsetpos64");
+        real_freopen = dlsym(native, "freopen");
+        real_freopen64 = dlsym(native, "freopen64");
+        real_fileno = dlsym(native, "fileno");
+        real_fseek = dlsym(native, "fseek");
+        real_fseeko = dlsym(native, "fseeko");
+        real_fseeko64 = dlsym(native, "fseeko64");
+        real_fsetpos = dlsym(native, "fsetpos");
+        real_fsetpos64 = dlsym(native, "fsetpos64");
     }
     pthread_mutex_unlock(&real_fns_lock);
 }
