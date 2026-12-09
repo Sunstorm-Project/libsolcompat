@@ -58,15 +58,26 @@ static int open_flags(int dir) {
     fd = open("target", O_RDONLY);
     if (fd < 0) return 1;
     { char b[4] = {0}; int count = read(fd, b, 4); close(fd); if (count != 3 || memcmp(b, "abc", 3)) return 1; }
+#ifdef O_NOFOLLOW
     fd = openat(dir, "target", O_RDONLY|O_NOFOLLOW);
+    if (fd < 0) return 1;
+    close(fd);
+    fd = openat(dir, "link", O_RDONLY|O_NOFOLLOW);
+    if (fd >= 0) { close(fd); return 1; }
+    return errno != ELOOP;
+#else
+    fd = openat(dir, "link", O_RDONLY|0x20000);
     if (fd >= 0) { close(fd); return 1; }
     return errno != ENOTSUP;
+#endif
 }
 static int safe_flags(int dir) {
     struct stat st;
     if (fchmodat(dir, "link", 0644, AT_SYMLINK_NOFOLLOW) != -1 || errno != ENOTSUP) return 1;
     if (stat("target", &st) || (st.st_mode & 0777) != 0600) return 1;
-    if (faccessat(dir, "target", R_OK, AT_EACCESS) != -1 || errno != ENOTSUP) return 1;
+    /* When both credential sets match, native access checks the requested IDs. */
+    if (getuid() == geteuid() && getgid() == getegid() &&
+        faccessat(dir, "target", R_OK, AT_EACCESS) != 0) return 1;
     if (fstatat(dir, "target", &st, 0x8000) != -1 || errno != EINVAL) return 1;
     return 0;
 }

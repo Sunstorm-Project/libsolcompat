@@ -1,13 +1,4 @@
-/*
- * stubs.c — Stubbed locale and threading helpers for Solaris 7
- *
- * pthread_setname_np (no-op), newlocale/uselocale/freelocale
- *
- * Solaris 7 has no per-thread locale support.  These stubs allow
- * software that uses the POSIX 2008 locale API to compile and run,
- * but all locales are effectively the global locale.
- */
-
+/* Additional Solaris 7 threading and process interfaces. */
 #include <stdlib.h>
 #include <string.h>
 #include <locale.h>
@@ -41,102 +32,11 @@ pthread_getname_np(pthread_t thread, char *name, size_t len)
 }
 
 /*
- * Per-thread locale stubs.
- * These are not real per-thread locales — they just call setlocale()
- * which affects the whole process.  This is sufficient for software
- * that uses newlocale/uselocale for "set to C locale temporarily"
- * patterns, which is the most common use case.
- */
-
-/* locale_t is an opaque 'struct _sol_locale_s *' in our headers. We
-   actually stash a malloc'd locale-name string behind it and cast at
-   the boundary — struct _sol_locale_s is never defined anywhere. */
-
-#ifndef HAVE_USELOCALE
-
-/* Table of category names for setlocale */
-static int
-mask_to_category(int mask)
-{
-    /*
-     * Map the first set LC_*_MASK bit back to its LC_* category enum.
-     * The LC_*_MASK macros live in sysroot-prep/locale.h.append (which
-     * installs into <locale.h>); don't duplicate bit positions here.
-     * If the sysroot's LC_CTYPE etc. values ever change, these macros
-     * track automatically instead of silently desyncing.
-     */
-    if (mask & LC_CTYPE_MASK)    return LC_CTYPE;
-    if (mask & LC_NUMERIC_MASK)  return LC_NUMERIC;
-    if (mask & LC_TIME_MASK)     return LC_TIME;
-    if (mask & LC_COLLATE_MASK)  return LC_COLLATE;
-    if (mask & LC_MONETARY_MASK) return LC_MONETARY;
-    if (mask & LC_MESSAGES_MASK) return LC_MESSAGES;
-    return LC_ALL;
-}
-
-locale_t
-newlocale(int category_mask, const char *locale, locale_t base)
-{
-    char *loc;
-    (void)category_mask;
-
-    if (base) {
-        free((void *)base);
-    }
-
-    loc = strdup(locale ? locale : "C");
-    if (!loc) {
-        errno = ENOMEM;
-        return NULL;
-    }
-
-    return (locale_t)loc;
-}
-
-locale_t
-uselocale(locale_t newloc)
-{
-    static locale_t current = NULL;
-    locale_t old = current;
-
-    if (newloc == (locale_t)-1 /* LC_GLOBAL_LOCALE */) {
-        /* Query only */
-        return old ? old : (locale_t)-1;
-    }
-
-    if (newloc) {
-        const char *name = (const char *)newloc;
-        setlocale(LC_ALL, name);
-        current = newloc;
-    }
-
-    return old ? old : (locale_t)-1;
-}
-
-void
-freelocale(locale_t locobj)
-{
-    if (locobj && locobj != (locale_t)-1)
-        free((void *)locobj);
-}
-
-locale_t
-duplocale(locale_t locobj)
-{
-    if (!locobj || locobj == (locale_t)-1)
-        return newlocale(0, "C", NULL);
-
-    return newlocale(0, (const char *)locobj, NULL);
-}
-
-#endif /* HAVE_USELOCALE */
-
-/*
  * sem_timedwait — wait on a semaphore with a timeout.
  *
  * Solaris 7 has sem_wait() and sem_trywait() (POSIX.1b real-time) but
  * not sem_timedwait() (POSIX.1-2001).  We emulate by polling sem_trywait()
- * with nanosleep() intervals.
+ * with bounded poll() intervals.
  *
  * This is not efficient for long waits, but Python's usage is primarily
  * for thread synchronization with short timeouts.  For the single-CPU
@@ -160,18 +60,22 @@ sem_timedwait(sem_t *sem, const struct timespec *abs_timeout)
         if (errno != EAGAIN)
             return -1; /* Real error, not just "would block" */
 
-        /* Check if we've exceeded the deadline */
-        gettimeofday(&now, NULL);
-        if (now.tv_sec > abs_timeout->tv_sec ||
-            (now.tv_sec == abs_timeout->tv_sec &&
-             now.tv_usec * 1000L >= abs_timeout->tv_nsec)) {
+        /* POSIX permits immediate acquisition without inspecting the deadline. */
+        if (abs_timeout->tv_nsec < 0 || abs_timeout->tv_nsec >= 1000000000L) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (gettimeofday(&now, NULL) < 0)
+            return -1;
+        long long remaining = ((long long)abs_timeout->tv_sec - now.tv_sec) *
+            1000000000LL + abs_timeout->tv_nsec - now.tv_usec * 1000L;
+        if (remaining <= 0) {
             errno = ETIMEDOUT;
             return -1;
         }
-
-        /* 10ms poll via poll() — avoids the nanosleep@@SUNW_0.7
-           versioned symbol that would require -lrt at link time. */
-        poll(NULL, 0, 10);
+        int delay = remaining >= 10000000 ? 10 : (int)((remaining + 999999) / 1000000);
+        if (poll(NULL, 0, delay) < 0)
+            return -1;
     }
 }
 #endif /* HAVE_SEM_TIMEDWAIT */
@@ -193,12 +97,6 @@ sem_timedwait(sem_t *sem, const struct timespec *abs_timeout)
 extern int ioctl(int, int, ...);
 
 #include <langinfo.h>
-
-/* Solaris 7 net/if.h lacks struct if_nameindex — define it here */
-struct if_nameindex {
-    unsigned int if_index;
-    char        *if_name;
-};
 
 /*
  * sockatmark — test whether socket is at out-of-band mark.
@@ -225,17 +123,6 @@ posix_madvise(void *address, size_t length, int advice)
     (void)length;
     (void)advice;
     return 0;
-}
-
-/*
- * nl_langinfo_l — locale-aware langinfo.
- * POSIX.1-2008. Solaris 7 has nl_langinfo() but no per-thread variant.
- */
-char *
-nl_langinfo_l(int item, locale_t locale)
-{
-    (void)locale;
-    return nl_langinfo(item);
 }
 
 /*
@@ -344,31 +231,6 @@ pthread_attr_setstack(pthread_attr_t *attribute,
     return ENOTSUP;
 }
 #endif
-
-/*
- * if_nameindex / if_freenameindex — enumerate network interfaces.
- * POSIX.1-2001. Solaris 7 has SIOCGIFCONF but not this wrapper.
- */
-struct if_nameindex *
-if_nameindex(void)
-{
-    /* Minimal implementation: return empty list.
-     * A full implementation would use SIOCGIFCONF + SIOCGIFINDEX. */
-    struct if_nameindex *name_index_list;
-    name_index_list = (struct if_nameindex *)calloc(1, sizeof(struct if_nameindex));
-    if (name_index_list) {
-        name_index_list[0].if_index = 0;
-        name_index_list[0].if_name = NULL;
-    }
-    return name_index_list;
-}
-
-void
-if_freenameindex(struct if_nameindex *name_index_list)
-{
-    /* A full implementation would free each if_name string */
-    free(name_index_list);
-}
 
 /*
  * mq_timedreceive / mq_timedsend — timed message queue operations.

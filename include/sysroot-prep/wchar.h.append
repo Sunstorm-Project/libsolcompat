@@ -23,12 +23,29 @@
 extern "C" {
 #endif
 
+/* G++ can keep a builtin's original assembler name when the Solaris
+ * rename pragma follows its prototype. The wide-format ABI is XPG5. */
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(wcsftime) && \
+    !(defined(_XOPEN_SOURCE) && (_XOPEN_VERSION - 0 == 4))
+size_t wcsftime(wchar_t *, size_t, const wchar_t *, const struct tm *)
+    __asm__("__wcsftime_xpg5");
+#endif
+
 /* Wide memory operations — libsolcompat provides these */
 wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n);
 int      wmemcmp(const wchar_t *s1, const wchar_t *s2, size_t n);
 wchar_t *wmemcpy(wchar_t *dest, const wchar_t *src, size_t n);
 wchar_t *wmemmove(wchar_t *dest, const wchar_t *src, size_t n);
 wchar_t *wmemset(wchar_t *s, wchar_t c, size_t n);
+
+wchar_t *wcpcpy(wchar_t *, const wchar_t *);
+wchar_t *wcpncpy(wchar_t *, const wchar_t *, size_t);
+size_t mbsnrtowcs(wchar_t *, const char **, size_t, size_t, mbstate_t *);
+size_t wcsnrtombs(char *, const wchar_t **, size_t, size_t, mbstate_t *);
+size_t wcslcpy(wchar_t *, const wchar_t *, size_t);
+size_t wcslcat(wchar_t *, const wchar_t *, size_t);
+int wcscasecmp(const wchar_t *, const wchar_t *);
+int wcsncasecmp(const wchar_t *, const wchar_t *, size_t);
 
 /* Wide string search — libsolcompat provides this */
 wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle);
@@ -78,15 +95,6 @@ wchar_t *wcsdup(const wchar_t *s);
 /* POSIX.1-2008 wcsnlen — bounded wide string length */
 size_t wcsnlen(const wchar_t *s, size_t maxlen);
 
-/* POSIX 2008 per-thread-locale wide-char number parsing.
- * Solaris 7 has no per-thread locales; treat _l variants as
- * locale-ignoring shims that defer to the global wcsto* functions.
- * Required by wxWidgets' wx/xlocale.h under --enable-unicode.
- *
- * locale_t is established by libsolcompat's locale.h.append. The
- * guard below tolerates this header being included without
- * <locale.h> first (rare but legal).
- */
 #ifndef _SOLCOMPAT_LOCALE_T
 #define _SOLCOMPAT_LOCALE_T
 typedef struct _sol_locale_s *locale_t;
@@ -96,9 +104,11 @@ double        wcstod(const wchar_t *nptr, wchar_t **endptr);
 long          wcstol(const wchar_t *nptr, wchar_t **endptr, int base);
 unsigned long wcstoul(const wchar_t *nptr, wchar_t **endptr, int base);
 
-static __inline__ double        wcstod_l(const wchar_t *nptr, wchar_t **endptr, locale_t loc)            { (void)loc; return wcstod(nptr, endptr); }
-static __inline__ long          wcstol_l(const wchar_t *nptr, wchar_t **endptr, int base, locale_t loc)  { (void)loc; return wcstol(nptr, endptr, base); }
-static __inline__ unsigned long wcstoul_l(const wchar_t *nptr, wchar_t **endptr, int base, locale_t loc) { (void)loc; return wcstoul(nptr, endptr, base); }
+int wcscoll_l(const wchar_t *, const wchar_t *, locale_t);
+size_t wcsxfrm_l(wchar_t *, const wchar_t *, size_t, locale_t);
+double wcstod_l(const wchar_t *s, wchar_t **end, locale_t loc);
+long wcstol_l(const wchar_t *s, wchar_t **end, int base, locale_t loc);
+unsigned long wcstoul_l(const wchar_t *s, wchar_t **end, int base, locale_t loc);
 
 #ifdef __cplusplus
 }

@@ -1,30 +1,34 @@
-# Cross-compiling and testing
+# Building the Solaris 7 SDK
 
-Use the SPARC cross tools from the Sunstorm toolchain container and a
-writable copy of the Solaris 7 sysroot.
+Use a writable copy of the GCC 15.3 Solaris 7 sysroot. The example assumes
+the SPARC cross tools are on the host’s PATH and GNU Make is named `make`.
 
 ```sh
 export SYSROOT=/path/to/solaris7-sysroot-copy
-export CC=sparc-sun-solaris2.7-gcc CXX=sparc-sun-solaris2.7-g++
-export AR=sparc-sun-solaris2.7-ar NM=sparc-sun-solaris2.7-nm
+export CC=sparc-sun-solaris2.7-gcc
+export CXX=sparc-sun-solaris2.7-g++
+export AR=sparc-sun-solaris2.7-ar
+export NM=sparc-sun-solaris2.7-nm
 export CFLAGS="-std=gnu11 -O2 --sysroot=$SYSROOT -mcpu=v7 -D__EXTENSIONS__ -L$SYSROOT/usr/lib"
 make install-headers SYSROOT="$SYSROOT"
 make
 make install-toolchain SYSROOT="$SYSROOT"
-make check check-clock-sysroot SYSROOT="$SYSROOT"
 ```
 
-The installed runtime is `libsolcompat.so.1`. Refresh the compiler’s matching
-fixed headers and rebuild programs that use the corrected clock, native file,
-or large-file interfaces. Replacing a shared library cannot change the
-declarations or symbol references compiled into a program.
+`install-toolchain` installs the runtime, static archive and system header
+additions. When refreshing an existing compiler, update the matching copies in
+GCC’s `include-fixed` tree. A stale fixed header can override the sysroot copy.
 
-On Solaris 7, run `make test-clock-sysroot` with the same variables. For a
-cross-build, copy `tests/gen/clock/clock-c`, `tests/gen/clock/clock-c++`, and
-the matching library into a private directory on the target. Run the two
-programs with `LD_LIBRARY_PATH` set to that directory and verify their
-library path with `ldd`.
+During native compiler packaging, run `make install-native-headers
+NATIVE_INCLUDE_DIR=/path/to/staged/include-fixed` using Python 3 on the
+build host. Preserve the pipeline’s guarded-block refresh for existing vendor
+headers. For libstdc++, apply `make install-cxx-overlay` after configuration
+has generated its include tree, before building runtime objects. Set
+`CXX_INCLUDE_DIR` to that tree and `CXX_SOURCE_ROOT` to the GCC sources
+when it contains generated links. Package both the wrappers and the matching
+original headers under `.solcompat-upstream`.
 
-The `check-audit`, `check-followup`, and `check-random-fs` targets build
-additional regression programs. Their corresponding `test-` targets execute
-them on Solaris. [Audit findings](audit-2026-12-02.md)
+To stage a package, run `make install DESTDIR=/path/to/staging PREFIX=/opt/sst`.
+This installs the library and notices under the staging directory.
+
+See [testing.md](../testing.md) for verification.

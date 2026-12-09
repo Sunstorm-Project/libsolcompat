@@ -603,18 +603,16 @@ static void test_getisax_stub(void)
     PASS();
 }
 
-static void test_getauxval_stub(void)
+static void test_getauxval_info(void)
 {
-    /*
-     * Linux glibc returns the actual aux-vector entry; on Solaris 7 we
-     * stub to 0 universally.  Software like Qt 6 treats 0 as "feature
-     * not detected" and falls back accordingly.
-     */
-    TEST(getauxval_stub);
-    ASSERT(getauxval(AT_HWCAP) == 0UL, "AT_HWCAP must stub to 0");
-    ASSERT(getauxval(AT_PLATFORM) == 0UL, "AT_PLATFORM must stub to 0");
-    ASSERT(getauxval(AT_RANDOM) == 0UL, "AT_RANDOM must stub to 0");
-    ASSERT(getauxval(0xdeadbeef) == 0UL, "unknown type must stub to 0");
+    TEST(getauxval_info);
+    ASSERT(getauxval(AT_PAGESZ) == (unsigned long)getpagesize(), "ELF page size");
+    ASSERT(getauxval(AT_PHENT) != 0 && getauxval(AT_PHNUM) != 0, "ELF program headers");
+    ASSERT(getauxval(AT_CLKTCK) == (unsigned long)sysconf(_SC_CLK_TCK), "clock ticks");
+    errno = 0;
+    ASSERT(getauxval(AT_RANDOM) == 0 && errno == ENOENT, "unavailable random tag");
+    errno = 0;
+    ASSERT(getauxval(0xdeadbeef) == 0 && errno == ENOENT, "unknown tag");
     PASS();
 }
 
@@ -649,7 +647,9 @@ static void test_locale_stubs(void)
     ASSERT(loc != NULL, "newlocale returned NULL");
 
     /* uselocale should return previous */
-    uselocale(loc);
+    locale_t old = uselocale(loc);
+    ASSERT(old != NULL, "uselocale failed");
+    uselocale(old);
     freelocale(loc);
     PASS();
 }
@@ -1164,7 +1164,7 @@ main(void)
 
     printf("\n[hwcap]\n");
     test_getisax_stub();
-    test_getauxval_stub();
+    test_getauxval_info();
 
     printf("\n[at_funcs]\n");
     test_futimesat();

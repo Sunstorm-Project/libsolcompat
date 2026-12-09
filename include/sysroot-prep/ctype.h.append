@@ -20,6 +20,23 @@
 extern "C" {
 #endif
 
+/* Solaris macros index the process-wide tables. Use the functions so a
+ * thread that called uselocale observes its selected LC_CTYPE. */
+#undef isalnum
+#undef isalpha
+#undef isblank
+#undef iscntrl
+#undef isdigit
+#undef isgraph
+#undef islower
+#undef isprint
+#undef ispunct
+#undef isspace
+#undef isupper
+#undef isxdigit
+#undef toupper
+#undef tolower
+
 /* C99 isblank — true for space and horizontal tab */
 #ifndef isblank
 int isblank(int c);

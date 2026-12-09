@@ -5,6 +5,11 @@
 #include <sys/syscall.h>
 #include <signal.h>
 #include <pthread.h>
+/* Load the installed socket redirect before substituting the test provider. */
+#include <sys/socket.h>
+int peer_connect(int, const struct sockaddr *, socklen_t);
+#undef socket
+int peer_socket(int, int, int);
 #define open peer_open
 #define socket peer_socket
 #define connect peer_connect

@@ -3,8 +3,6 @@
  *
  * C11 added char16_t and char32_t plus mbrtoc16/c32rtomb/etc. for
  * UTF-16/UTF-32 conversion. Solaris 7 predates C11 by a decade.
- * Declarations only — implementations can wrap libiconv (SSTliconv)
- * when a consumer actually calls them.
  *
  * Part of libsolcompat — https://github.com/Sunstorm-Project/libsolcompat
  */
@@ -16,8 +14,10 @@
 #include <wchar.h>     /* mbstate_t */
 #include <stdint.h>    /* uint_least16_t, uint_least32_t */
 
+#if !defined(__cplusplus) || __cplusplus < 201103L
 typedef uint_least16_t char16_t;
 typedef uint_least32_t char32_t;
+#endif
 
 #ifdef __cplusplus
 extern "C" {

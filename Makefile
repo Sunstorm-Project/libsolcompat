@@ -8,6 +8,7 @@
 #
 # Install targets:
 #   make install                     — traditional install to PREFIX
+#   make install-native-headers NATIVE_INCLUDE_DIR= — fill native GCC header gaps (host Python3)
 #   make install-headers SYSROOT=    — headers only (for bootstrap / fixincludes timing)
 #   make install-runtime SYSROOT=    — libsolcompat.so.1 + symlinks (target runtime)
 #   make install-dev     SYSROOT=    — libsolcompat.a + headers (build-system dev)
@@ -23,12 +24,13 @@ CC       ?= gcc
 AR       ?= ar
 RANLIB   ?= ranlib
 NM       ?= nm
+PYTHON   ?= python3
 CFLAGS   ?= -O2 -Wall -Wextra -Wno-unused-parameter
 CPPFLAGS ?= -D_REENTRANT -I$(CURDIR)/include
 LDFLAGS  ?=
 PICFLAGS  = -fPIC
 
-PREFIX   ?= /usr/tgcware
+PREFIX   ?= /opt/sst
 LIBDIR    = $(PREFIX)/lib
 INCDIR    = $(PREFIX)/include/solcompat
 DOCDIR    = $(PREFIX)/share/doc/solcompat
@@ -38,24 +40,36 @@ SOVERSION = 1.0.0
 
 # Source files
 SRCS = src/snprintf.c \
+       src/getcwd.c \
+       src/mntent.c \
        src/string.c \
+       src/scandir.c \
+       src/positioned_vector.c \
        src/stdio.c \
        src/memstream.c \
+       src/strtofloat.c \
        src/stdlib.c \
        src/c99_types.c \
        src/network.c \
+       src/socket_flags.c \
        src/clock.c \
+       src/fmal.c \
+       src/fmaf.c \
+       src/fma.c \
        src/math.c \
+       src/frexpl.c \
        src/memory.c \
        src/filesystem.c \
        src/at_funcs.c \
+       src/file_space.c \
        src/pty.c \
+       src/threads.c \
        src/process.c \
        src/spawn.c \
        src/poll.c \
        src/random.c \
        src/wchar.c \
-       src/stubs.c \
+       src/stubs.c src/locale.c src/multibyte.c \
        src/hwcap.c \
        src/xpg.c \
        src/getopt_long.c \
@@ -68,8 +82,24 @@ SRCS = src/snprintf.c \
        src/complex_math.c \
        src/ssp.c
 
-OBJS     = $(SRCS:.c=.o)
-PIC_OBJS = $(SRCS:.c=.lo)
+MSUN_SRCS = src/msun/ld128/b_tgammal.c src/msun/ld128/e_lgammal_r.c \
+            src/msun/ld128/e_powl.c src/msun/ld128/invtrig.c \
+            src/msun/ld128/k_cosl.c src/msun/ld128/k_sinl.c \
+            src/msun/ld128/k_tanl.c src/msun/ld128/s_erfl.c \
+            src/msun/ld128/s_exp2l.c src/msun/ld128/s_expl.c \
+            src/msun/ld128/s_logl.c src/msun/src/e_acoshl.c \
+            src/msun/src/e_acosl.c src/msun/src/e_asinl.c \
+            src/msun/src/e_atan2l.c src/msun/src/e_atanhl.c \
+            src/msun/src/e_coshl.c src/msun/src/e_hypotl.c \
+            src/msun/src/e_lgammal.c src/msun/src/e_sinhl.c \
+            src/msun/src/k_rem_pio2.c src/msun/src/s_asinhl.c \
+            src/msun/src/s_atanl.c src/msun/src/s_cbrtl.c \
+            src/msun/src/s_cosl.c src/msun/src/s_sinl.c \
+            src/msun/src/s_tanhl.c src/msun/src/s_tanl.c
+SRCS += $(MSUN_SRCS)
+
+OBJS     = $(SRCS:.c=.o) src/scandir64.o
+PIC_OBJS = $(SRCS:.c=.lo) src/scandir64.lo
 
 # ====================================================================
 # Build targets — always produce both static and shared
@@ -182,6 +212,12 @@ test-random-fs: check-random-fs
 # Compile rules
 .SUFFIXES: .c .o .lo
 
+# Only the public math declarations have default visibility in this import.
+$(MSUN_SRCS:.c=.o) $(MSUN_SRCS:.c=.lo): override CPPFLAGS += -Isrc/msun/src -Isrc/msun/ld128 -include src/msun/public.h
+$(MSUN_SRCS:.c=.o) $(MSUN_SRCS:.c=.lo): override CFLAGS += -fno-builtin -ffp-contract=off -fvisibility=hidden
+$(MSUN_SRCS:.c=.o) $(MSUN_SRCS:.c=.lo): $(wildcard src/msun/src/*.h src/msun/ld128/*.h) src/msun/public.h
+src/msun/ld128/b_tgammal.o src/msun/ld128/b_tgammal.lo: src/msun/ld128/tgamma128.c
+
 .c.o:
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
@@ -197,6 +233,12 @@ test-random-fs: check-random-fs
 # bare `call roundf@plt` that loops forever under LD_PRELOAD ordering.
 # Also covers the earlier fma/fmaf/fmal conflict with GCC 15's implicit
 # inline declarations.
+
+
+src/fma.o src/fma.lo src/fmaf.o src/fmaf.lo src/fmal.o src/fmal.lo: override CFLAGS += -ffp-contract=off -fno-builtin -frounding-math
+
+src/strtofloat.o src/strtofloat.lo: override CFLAGS += -frounding-math -ffp-contract=off -fno-builtin
+
 src/math.o: src/math.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-builtin -c -o $@ $<
 src/math.lo: src/math.c
@@ -222,6 +264,12 @@ src/atomic_ops.o: src/atomic_ops.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-builtin -c -o $@ $<
 src/atomic_ops.lo: src/atomic_ops.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(PICFLAGS) -fno-builtin -c -o $@ $<
+
+# Generate source-authored forwarding wrappers only at GCC's private fixed-
+# header root; no native vendor system header is modified or copied.
+install-native-headers:
+	@test -n "$(NATIVE_INCLUDE_DIR)" || { echo "NATIVE_INCLUDE_DIR is required" >&2; exit 1; }
+	$(PYTHON) tools/materialize-native-headers.py "$(NATIVE_INCLUDE_DIR)"
 
 # ====================================================================
 # install-headers — patch sysroot to look GNU-standard
@@ -329,11 +377,18 @@ install-headers:
 			if [ -n "$$guard" ] && grep -q "$$guard" "$${target}" 2>/dev/null; then \
 				: ; \
 			else \
-				awk -v content="$$(cat $$prepend_file)" ' \
-					/^#define [_A-Za-z0-9]+_H/ && !inserted { print; print ""; print content; inserted=1; next } \
+				if awk -v source="$$prepend_file" ' \
+					BEGIN { while ((getline line < source) > 0) content=content line "\n"; close(source) } \
+					/^[[:space:]]*#[[:space:]]*define[[:space:]]+[_A-Za-z0-9]+_H([[:space:]]|$$)/ && !inserted { print; print ""; print content; inserted=1; next } \
 					{ print } \
-				' "$${target}" > "$${target}.tmp" && mv "$${target}.tmp" "$${target}"; \
-				echo "  Prepended $${hdr}"; \
+					END { if (!inserted) exit 1 } \
+				' "$${target}" > "$${target}.tmp"; then \
+					mv "$${target}.tmp" "$${target}"; \
+					echo "  Prepended $${hdr}"; \
+				else \
+					rm -f "$${target}.tmp"; \
+					echo "ERROR: cannot locate include guard for $${target}" >&2; exit 1; \
+				fi; \
 			fi; \
 		fi; \
 	done
@@ -353,13 +408,13 @@ install-headers:
 			usr/*|opt/*) target="$(SYSROOT)/$${hdr}" ;; \
 			*)           target="$(SYSROOT)/usr/include/$${hdr}" ;; \
 		esac; \
-		guard=$$(grep '^#ifndef _SOLCOMPAT_' "$$append_file" | head -1 | sed 's/#ifndef //'); \
 		if [ -f "$${target}" ]; then \
-			if [ -n "$$guard" ] && grep -q "^#ifndef $$guard$$" "$${target}" 2>/dev/null; then \
-				sed -i "/^#ifndef $$guard$$/,/^#endif.*$$guard/d" "$${target}"; \
+			tmp=$$(mktemp "$${target}.XXXXXX") || exit 1; \
+			if cp -p "$${target}" "$$tmp" && \
+			   awk -f tools/refresh-append.awk "$$append_file" "$${target}" > "$$tmp" && \
+			   mv -f "$$tmp" "$${target}"; then :; else \
+				rm -f "$$tmp"; echo "ERROR: cannot refresh $${target}" >&2; exit 1; \
 			fi; \
-			echo "" >> "$${target}"; \
-			cat "$$append_file" >> "$${target}"; \
 			echo "  Patched $${hdr}"; \
 		else \
 			mkdir -p "$$(dirname "$${target}")"; \
@@ -408,8 +463,8 @@ install-toolchain: install-runtime install-dev
 # BEFORE the sysroot's /usr/include — so the libsolcompat overrides
 # at sysroot-overlay/usr/include/cmath, cstdlib never get consulted
 # under their default `make install-headers` placement.  This target
-# copies them into the libstdc++ include tree as override-shadows
-# that #include_next the original libstdc++ header after pre-defining
+# retains the original headers under .solcompat-upstream, then installs
+# wrappers with explicit relative includes after pre-defining
 # the _GLIBCXX_HAVE_* / _GLIBCXX_USE_C99_MATH* macros that Solaris 7
 # Configure probes can't detect on their own.
 #
@@ -417,8 +472,10 @@ install-toolchain: install-runtime install-dev
 #   CXX_INCLUDE_DIR — libstdc++ include root (no trailing slash)
 #                     e.g. /opt/cross/sparc-sun-solaris2.7/include/c++/15.2.0
 #
-# Idempotent: a sentinel guard `_SOLCOMPAT_OVERRIDE_CMATH` etc. inside
-# the override file lets a re-install detect a prior install and skip.
+# Generated build-header symlinks require CXX_SOURCE_ROOT; their source
+# bytes are retained without writing through the symlink.
+# Idempotent refresh preserves the original header bytes. An old wrapper
+# without a retained original is rejected and requires a fresh compiler install.
 install-cxx-overlay:
 	@echo ""
 	@echo "=== libsolcompat install-cxx-overlay ==="
@@ -429,16 +486,7 @@ install-cxx-overlay:
 	@if [ ! -d "$(CXX_INCLUDE_DIR)" ]; then \
 		echo "ERROR: $(CXX_INCLUDE_DIR) does not exist"; exit 1; \
 	fi
-	@for hdr in cmath cstdlib; do \
-		src="sysroot-overlay/usr/include/$$hdr"; \
-		dst="$(CXX_INCLUDE_DIR)/$$hdr"; \
-		[ -f "$$src" ] || continue; \
-		if [ -f "$$dst" ] && grep -q "_SOLCOMPAT_OVERRIDE_" "$$dst" 2>/dev/null; then \
-			echo "  $$hdr: override already installed, refreshing"; \
-		fi; \
-		cp "$$src" "$$dst"; \
-		echo "  installed override → $$dst"; \
-	done
+	$(PYTHON) tools/materialize-cxx-overlays.py sysroot-overlay/usr/include "$(CXX_INCLUDE_DIR)" --upstream-source-root "$(CXX_SOURCE_ROOT)"
 
 # ====================================================================
 # install — traditional PREFIX-based install (for manual/native builds)
@@ -449,8 +497,8 @@ install: all
 	cp libsolcompat.a $(DESTDIR)$(LIBDIR)/
 	cp $(SONAME) $(DESTDIR)$(LIBDIR)/
 	ln -sf $(SONAME) $(DESTDIR)$(LIBDIR)/libsolcompat.so
-	cp README.md LICENSE $(DESTDIR)$(DOCDIR)/
-	cp docs/building.md docs/audit-2026-12-02.md $(DESTDIR)$(DOCDIR)/docs/
+	cp README.md LICENSE MATH-NOTICES $(DESTDIR)$(DOCDIR)/
+	cp docs/building.md docs/qualification.md docs/qualification-exports.md $(DESTDIR)$(DOCDIR)/docs/
 
 # ====================================================================
 # Tests (run on Solaris target or under QEMU)
@@ -475,10 +523,59 @@ test-snprintf-bounds: all
 		tests/test_snprintf_bounds.c ./libsolcompat.a -lrt -lsocket -lnsl -lresolv -lm -ldl
 	./tests/test_snprintf_bounds_static
 
+# Build with the prepared Solaris SDK; execute only on a Solaris target.
+COMPAT_TESTS = $(addprefix tests/test_,printf_compat mntent_compat mnttab_native \
+    long_double strtofloat quad_math quad_transcendentals quiet_math gamma snprintf_bounds dl_iterate_phdr timestamps getcwd_compat \
+    locale_objects locale_calendar locale_multibyte single_byte_locales locale_collation locale_ctype locale_classification locale_printf locale_numbers wide_locale_numbers memstream_updates memstream_capacity memstream_unbuffered memstream_locks memstream_publication vector_atomic vector_cancel random_cancel socket_flags socket_flag_failures spawn_actions spawn_fork1 spawn_ids at_flags fstatat_layout \
+    pipe_flags execvpe_env clock_thread_cpu wait_signals clock_deadline timegm_utc semaphore_deadline exec_credentials \
+    fenv_traps fma fmal scalblnl neighbors math_classify inet_text interfaces nameinfo addrinfo fdopendir scandir_layout file_space issue8_io relative_nodes wide_strings c11_threads timed_locks dirfd_ops)
+
+LOCALE_CXX_TESTS = tests/test_locale_calendar_cxx tests/test_locale_multibyte_cxx tests/test_locale_collation_cxx tests/test_locale_classification_cxx tests/test_locale_numbers_cxx tests/test_wide_locale_numbers_cxx
+DIVISION_TESTS = tests/test_lldiv_c11 tests/test_lldiv_gnu11 tests/test_lldiv_cxx17 tests/test_lldiv_gnuxx17
+COMPAT_TESTS += $(LOCALE_CXX_TESTS) $(DIVISION_TESTS)
+
+compat-tests: $(COMPAT_TESTS)
+$(filter-out tests/test_exec_credentials $(LOCALE_CXX_TESTS) $(DIVISION_TESTS),$(COMPAT_TESTS)): %: %.c $(SONAME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fno-builtin -Isysroot-overlay/usr/include \
+	    -o $@ $< $(CURDIR)/$(SONAME) -lm -ldl $(TEST_LIBS)
+
+$(LOCALE_CXX_TESTS): tests/test_%_cxx: tests/test_%.c $(SONAME)
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -fno-builtin -x c++ -c $< -o $@.o
+	$(CC) $(CFLAGS) $@.o ./$(SONAME) $(TEST_LIBS) -o $@
+
+tests/test_lldiv_c11 tests/test_lldiv_gnu11: tests/test_lldiv_%: tests/test_lldiv.c $(SONAME)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=$* -fno-builtin $< ./$(SONAME) -o $@
+
+tests/test_lldiv_cxx17 tests/test_lldiv_gnuxx17: tests/test_lldiv_%: tests/test_lldiv.c $(SONAME)
+	$(CXX) $(CPPFLAGS) $(CFLAGS) -std=$(subst xx,++,$*) -fno-builtin -x c++ -c $< -o $@.o
+	$(CC) $(CFLAGS) $@.o ./$(SONAME) -o $@
+
+# A protected exec ignores a private LD_LIBRARY_PATH. Link the candidate archive.
+tests/test_exec_credentials: tests/test_exec_credentials.c libsolcompat.a
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isysroot-overlay/usr/include -nodefaultlibs -o $@ $< ./libsolcompat.a -lgcc -lc -lgcc -lrt -lsocket -lnsl -lresolv -lm -ldl
+
+tests/test_interfaces tests/test_socket_flags: TEST_LIBS = -lsocket -lnsl
+tests/test_random_cancel: TEST_LIBS = -lpthread -lsocket -lnsl
+tests/test_random_cancel: src/random.c
+tests/test_memstream_locks: src/memstream.c
+tests/test_locale_multibyte tests/test_locale_multibyte_cxx: TEST_LIBS = -lpthread
+tests/test_locale_objects tests/test_memstream_locks tests/test_vector_cancel: TEST_LIBS = -lpthread
+tests/test_spawn_fork1 tests/test_clock_thread_cpu: TEST_LIBS = -lthread
+tests/test_spawn_actions: TEST_LIBS = -lpthread -lrt -Wl,-z,origin -Wl,-R,'$$ORIGIN/..'
+tests/test_dirfd_ops tests/test_timed_locks tests/test_c11_threads: TEST_LIBS = -lpthread -lrt
+tests/test_clock_deadline tests/test_semaphore_deadline: TEST_LIBS = -lrt
+tests/test_socket_flag_failures: src/socket_flags.c
+
+test-compat: compat-tests
+	@for test in $(COMPAT_TESTS); do \
+	    LD_LIBRARY_PATH="$(CURDIR)" ./$$test || exit $$?; \
+	done
+
 # ====================================================================
 # Clean
 # ====================================================================
 clean:
+	rm -f $(COMPAT_TESTS) $(addsuffix .o,$(LOCALE_CXX_TESTS) $(filter %xx17,$(DIVISION_TESTS)))
 	rm -f $(OBJS) $(PIC_OBJS) libsolcompat.a $(SONAME)
 	rm -f tests/fs_header.o tests/fs_header-32-c tests/fs_header-32-c++ tests/fs_header-64-c tests/fs_header-64-c++
 	rm -f tests/test_random_io tests/test_random_socket tests/test_random_socket_threaded tests/random_header tests/random_header_cxx tests/random_header_cxx.o tests/random_header_compat tests/test_fs_native tests/test_fs_large
@@ -487,3 +584,37 @@ clean:
 
 .PHONY: all check install install-headers install-runtime install-dev install-toolchain install-cxx-overlay test test-snprintf-bounds check-clock-sysroot test-clock-sysroot check-audit test-audit check-followup test-followup check-random-fs test-random-fs clean
 # cache-bust: 2026-04-17 — force sysroot rebuild after OCI cache poisoning with awk patch
+
+.PHONY: check-offset-abi test-offset-abi
+check-offset-abi: all
+	mkdir -p tests/gen/offset
+	set -e; for bits in 32 64; do \
+	  for name in positioned_vector scandir_abi space_consumer memstream_seek; do \
+	    $(CC) $(CPPFLAGS) $(CFLAGS) -Werror=implicit-function-declaration -U_FILE_OFFSET_BITS -D_FILE_OFFSET_BITS=$$bits tests/test_$$name.c ./$(SONAME) $(LDFLAGS) -o tests/gen/offset/$$name-$$bits; \
+	    $(CXX) $(CPPFLAGS) $(CFLAGS) -U_FILE_OFFSET_BITS -D_FILE_OFFSET_BITS=$$bits -x c++ -c tests/test_$$name.c -o tests/gen/offset/$$name-$$bits.o; \
+	    $(CC) $(CFLAGS) tests/gen/offset/$$name-$$bits.o ./libsolcompat.a $(LDFLAGS) -ldl -o tests/gen/offset/$$name-$$bits-cxx; \
+	  done; \
+	done
+
+test-offset-abi: check-offset-abi
+	set -e; for bits in 32 64; do \
+	  for name in positioned_vector scandir_abi space_consumer memstream_seek; do \
+	    LD_LIBRARY_PATH=. tests/gen/offset/$$name-$$bits; \
+	    LD_LIBRARY_PATH=. tests/gen/offset/$$name-$$bits-cxx; \
+	  done; \
+	done
+
+src/scandir64.o: src/scandir.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DSOLCOMPAT_SCANDIR64 -c -o $@ $<
+
+src/scandir64.lo: src/scandir.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(PICFLAGS) -DSOLCOMPAT_SCANDIR64 -c -o $@ $<
+
+test-mman-linkage:
+	$(PYTHON) tests/test_mman_cpp_linkage.py
+
+.PHONY: compat-tests test-compat install-native-headers test-mman-linkage
+
+src/locale.o src/locale.lo src/multibyte.o src/multibyte.lo src/ctype_compat.o src/ctype_compat.lo: src/locale_impl.h
+
+src/multibyte.o src/multibyte.lo: src/single_byte_codesets.h

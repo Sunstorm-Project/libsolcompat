@@ -11,9 +11,7 @@
 #ifndef SOLCOMPAT_DL_PHDR_INFO_H
 #define SOLCOMPAT_DL_PHDR_INFO_H
 
-#ifdef __sun
-#include <link.h>
-#ifndef _SOLCOMPAT_SYS_LINK_H_APPEND
+#if defined(__sun) && !defined(_SOLCOMPAT_SYS_LINK_H_APPEND)
 
 #include <sys/types.h>
 #include <sys/elf.h>
@@ -46,7 +44,6 @@ int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *),
 }
 #endif
 
-#endif /* _SOLCOMPAT_SYS_LINK_H_APPEND */
 #endif /* __sun */
 
 #endif /* SOLCOMPAT_DL_PHDR_INFO_H */

@@ -66,7 +66,7 @@ int solcompat_fpclassify_f(float x);
 #ifndef __cplusplus
 #ifndef fpclassify
 #define fpclassify(x) \
-    (sizeof(x) == sizeof(float) ? solcompat_fpclassify_f(x) : solcompat_fpclassify_d(x))
+    __builtin_fpclassify(FP_NAN, FP_INFINITE, FP_NORMAL, FP_SUBNORMAL, FP_ZERO, (x))
 #endif
 #endif /* !__cplusplus */
 
@@ -79,7 +79,7 @@ int __fpclassifyd(double x);
  * define them for C.  Defining them as macros in C++ breaks std::isinf() etc. */
 #ifndef __cplusplus
 #ifndef isfinite
-#define isfinite(x) (fpclassify(x) != FP_NAN && fpclassify(x) != FP_INFINITE)
+#define isfinite(x) __builtin_isfinite(1 ? (x) : 0.0f)
 #endif
 #ifndef isinf
 #define isinf(x)    (fpclassify(x) == FP_INFINITE)

@@ -1,22 +1,4 @@
-/*
- * wctype.h.append — POSIX 2001 iswblank + POSIX 2008 _l variants for Solaris 7
- *
- * Solaris 7's <wctype.h> ships only the C90 wide-char predicates
- * (iswalpha, iswspace, ...). Two later additions are missing:
- *
- *   - POSIX 2001: iswblank — gnulib modules (wordwrap.c, regex.c, ...)
- *     reference it. libsolcompat provides the implementation in
- *     src/ctype_compat.c.
- *
- *   - POSIX 2008: per-thread-locale variants iswXXX_l / towXXX_l —
- *     wxWidgets' wx/xlocale.h under --enable-unicode references them.
- *     Solaris 7 has no per-thread locales, so we route _l calls to the
- *     global predicates as inline shims here. The locale_t parameter
- *     is accepted and ignored.
- *
- * Part of libsolcompat — https://github.com/Sunstorm-Project/libsolcompat
- */
-
+/* Solaris 7 locale-aware wide character operations. */
 #ifndef _SOLCOMPAT_WCTYPE_H_APPEND
 #define _SOLCOMPAT_WCTYPE_H_APPEND
 
@@ -38,21 +20,21 @@ typedef struct _sol_locale_s *locale_t;
 #endif
 
 /* POSIX 2008 per-thread-locale wide-char predicates / case-mapping.
- * Static-inline so multiple TUs don't trip on duplicate definitions. */
-static __inline__ int iswalnum_l(wint_t wc, locale_t loc)   { (void)loc; return iswalnum(wc); }
-static __inline__ int iswalpha_l(wint_t wc, locale_t loc)   { (void)loc; return iswalpha(wc); }
-static __inline__ int iswblank_l(wint_t wc, locale_t loc)   { (void)loc; return iswblank(wc); }
-static __inline__ int iswcntrl_l(wint_t wc, locale_t loc)   { (void)loc; return iswcntrl(wc); }
-static __inline__ int iswdigit_l(wint_t wc, locale_t loc)   { (void)loc; return iswdigit(wc); }
-static __inline__ int iswgraph_l(wint_t wc, locale_t loc)   { (void)loc; return iswgraph(wc); }
-static __inline__ int iswlower_l(wint_t wc, locale_t loc)   { (void)loc; return iswlower(wc); }
-static __inline__ int iswprint_l(wint_t wc, locale_t loc)   { (void)loc; return iswprint(wc); }
-static __inline__ int iswpunct_l(wint_t wc, locale_t loc)   { (void)loc; return iswpunct(wc); }
-static __inline__ int iswspace_l(wint_t wc, locale_t loc)   { (void)loc; return iswspace(wc); }
-static __inline__ int iswupper_l(wint_t wc, locale_t loc)   { (void)loc; return iswupper(wc); }
-static __inline__ int iswxdigit_l(wint_t wc, locale_t loc)  { (void)loc; return iswxdigit(wc); }
-static __inline__ wint_t towlower_l(wint_t wc, locale_t loc) { (void)loc; return towlower(wc); }
-static __inline__ wint_t towupper_l(wint_t wc, locale_t loc) { (void)loc; return towupper(wc); }
+ */
+int iswalnum_l(wint_t wc, locale_t loc);
+int iswalpha_l(wint_t wc, locale_t loc);
+int iswblank_l(wint_t wc, locale_t loc);
+int iswcntrl_l(wint_t wc, locale_t loc);
+int iswdigit_l(wint_t wc, locale_t loc);
+int iswgraph_l(wint_t wc, locale_t loc);
+int iswlower_l(wint_t wc, locale_t loc);
+int iswprint_l(wint_t wc, locale_t loc);
+int iswpunct_l(wint_t wc, locale_t loc);
+int iswspace_l(wint_t wc, locale_t loc);
+int iswupper_l(wint_t wc, locale_t loc);
+int iswxdigit_l(wint_t wc, locale_t loc);
+wint_t towlower_l(wint_t wc, locale_t loc);
+wint_t towupper_l(wint_t wc, locale_t loc);
 
 #ifdef __cplusplus
 }

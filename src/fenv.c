@@ -13,27 +13,8 @@
  * Part of libsolcompat
  */
 
-#include <ieeefp.h>
-
-/* C99 exception flag constants (bitmask in aexc field) */
-#define FE_INVALID    0x10  /* bit 4: invalid operation */
-#define FE_OVERFLOW   0x08  /* bit 3: overflow */
-#define FE_UNDERFLOW  0x04  /* bit 2: underflow */
-#define FE_DIVBYZERO  0x02  /* bit 1: division by zero */
-#define FE_INEXACT    0x01  /* bit 0: inexact result */
-#define FE_ALL_EXCEPT (FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW | FE_INEXACT)
-
-/* C99 rounding direction constants (match SPARC FSR rd field values) */
-#define FE_TONEAREST  0
-#define FE_TOWARDZERO 1
-#define FE_UPWARD     2
-#define FE_DOWNWARD   3
-
-/* fenv_t — full FSR state */
-typedef unsigned int fenv_t;
-
-/* fexcept_t — exception flags */
-typedef unsigned int fexcept_t;
+#include <fenv.h>
+#include <float.h>
 
 /* Default environment */
 static const fenv_t __fe_dfl_env = 0;
@@ -70,7 +51,7 @@ write_fsr(unsigned int fsr_value)
 #define FSR_RD(fsr_value) (((fsr_value) >> 30) & 0x3)
 
 /* Set rounding direction */
-#define FSR_SET_RD(fsr_value, rounding_direction) (((fsr_value) & ~(0x3U << 30)) | (((rounding_direction) & 0x3) << 30))
+#define FSR_SET_RD(fsr_value, rounding_direction) (((fsr_value) & ~(0x3U << 30)) | (((unsigned int)(rounding_direction) & 0x3U) << 30))
 
 
 int
@@ -86,14 +67,50 @@ feclearexcept(int exception_flags)
     return 0;
 }
 
+/* Updating accrued flags cannot trigger an enabled exception. Execute the
+ * corresponding SPARC instruction when the caller enabled that trap. */
+static void
+raise_one(int flag)
+{
+    unsigned int fsr = read_fsr();
+    if (!((fsr >> 23) & flag)) {
+        write_fsr(FSR_SET_AEXC(fsr, flag));
+        return;
+    }
+
+    float numerator = 1.0f, denominator = 0.0f;
+    float result;
+    switch (flag) {
+    case FE_INVALID:
+        numerator = 0.0f;
+        break;
+    case FE_OVERFLOW:
+        numerator = FLT_MAX;
+        denominator = 0.5f;
+        break;
+    case FE_UNDERFLOW:
+        numerator = FLT_MIN;
+        denominator = FLT_MAX;
+        break;
+    case FE_INEXACT:
+        denominator = 3.0f;
+        break;
+    }
+    __asm__ __volatile__("fdivs %1, %2, %0"
+                         : "=f"(result) : "f"(numerator), "f"(denominator));
+}
+
 int
 feraiseexcept(int exception_flags)
 {
     if (exception_flags & ~FE_ALL_EXCEPT)
         return -1;
-    unsigned int fsr_value = read_fsr();
-    fsr_value = FSR_SET_AEXC(fsr_value, exception_flags);
-    write_fsr(fsr_value);
+    /* Overflow and underflow precede a separately requested inexact. */
+    const int flags[] = {
+        FE_INVALID, FE_DIVBYZERO, FE_OVERFLOW, FE_UNDERFLOW, FE_INEXACT
+    };
+    for (unsigned i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i)
+        if (exception_flags & flags[i]) raise_one(flags[i]);
     return 0;
 }
 

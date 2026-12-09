@@ -73,6 +73,8 @@ int    bcmp(const void *s1, const void *s2, size_t n);
 #define _SOLCOMPAT_LOCALE_T
 typedef struct _sol_locale_s *locale_t;
 #endif
+int strcoll_l(const char *, const char *, locale_t);
+size_t strxfrm_l(char *, const char *, size_t, locale_t);
 char *strerror_l(int errnum, locale_t loc);
 
 #ifdef __cplusplus

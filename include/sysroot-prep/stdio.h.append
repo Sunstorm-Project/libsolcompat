@@ -27,12 +27,25 @@ int asprintf(char **strp, const char *fmt, ...);
 
 /* POSIX.1-2008 dprintf — fprintf to a file descriptor */
 int dprintf(int fd, const char *fmt, ...);
+int vdprintf(int fd, const char *fmt, va_list ap);
 
 /* POSIX.1-2008 getline / getdelim — dynamic line reading */
 ssize_t getline(char **lineptr, size_t *n, FILE *stream);
 ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream);
 
 /* POSIX.1-2008 fmemopen / open_memstream — memory streams */
+/* Native fwrite calls libc fileno to get its backing descriptor. Direct
+ * application calls and function pointers use the memory-stream check. */
+#ifdef fileno
+#undef fileno
+#endif
+int solcompat_fileno(FILE *stream);
+#if defined(__GNUC__)
+extern int fileno(FILE *stream) __asm__("solcompat_fileno");
+#else
+#define fileno solcompat_fileno
+#endif
+
 FILE *fmemopen(void *buf, size_t size, const char *mode);
 FILE *open_memstream(char **ptr, size_t *sizeloc);
 
@@ -42,20 +55,53 @@ FILE *open_memstream(char **ptr, size_t *sizeloc);
  * The real function names are solcompat_snprintf/solcompat_vsnprintf;
  * macros redirect calls transparently.  In C++, real declarations are
  * provided instead of macros so that std::snprintf works correctly. */
-int solcompat_snprintf(char *str, size_t size, const char *fmt, ...);
-int solcompat_vsnprintf(char *str, size_t size, const char *fmt, va_list ap);
+
+/* All formatted-output entry points share the C99-compatible engine. */
+#ifndef SOLCOMPAT_PRINTF_FORMAT
+# if defined(__clang__)
+#  define SOLCOMPAT_PRINTF_FORMAT(fmt, args) __attribute__((format(printf, fmt, args)))
+# elif defined(__GNUC__)
+#  define SOLCOMPAT_PRINTF_FORMAT(fmt, args) __attribute__((format(gnu_printf, fmt, args)))
+# else
+#  define SOLCOMPAT_PRINTF_FORMAT(fmt, args)
+# endif
+#endif
+int solcompat_printf(const char *fmt, ...) SOLCOMPAT_PRINTF_FORMAT(1, 2);
+int solcompat_vprintf(const char *fmt, va_list ap) SOLCOMPAT_PRINTF_FORMAT(1, 0);
+int solcompat_fprintf(FILE *stream, const char *fmt, ...) SOLCOMPAT_PRINTF_FORMAT(2, 3);
+int solcompat_vfprintf(FILE *stream, const char *fmt, va_list ap) SOLCOMPAT_PRINTF_FORMAT(2, 0);
+int solcompat_sprintf(char *str, const char *fmt, ...) SOLCOMPAT_PRINTF_FORMAT(2, 3);
+int solcompat_vsprintf(char *str, const char *fmt, va_list ap) SOLCOMPAT_PRINTF_FORMAT(2, 0);
+
+int solcompat_snprintf(char *str, size_t size, const char *fmt, ...) SOLCOMPAT_PRINTF_FORMAT(3, 4);
+int solcompat_vsnprintf(char *str, size_t size, const char *fmt, va_list ap) SOLCOMPAT_PRINTF_FORMAT(3, 0);
 
 #ifdef __cplusplus
 int snprintf(char *str, size_t size, const char *fmt, ...);
 int vsnprintf(char *str, size_t size, const char *fmt, va_list ap);
 #else
+
+/* Keep printf available as a format attribute name and redirect ordinary
+ * calls and function pointers, including when libc is linked first. */
+#if defined(__GNUC__)
+# if !defined(SOLCOMPAT_DEFINE_PRINTF)
+extern int printf(const char *, ...) __asm__("solcompat_printf")
+    SOLCOMPAT_PRINTF_FORMAT(1, 2);
+# endif
+#else
+# define printf solcompat_printf
+#endif
+#define vprintf solcompat_vprintf
+#define fprintf solcompat_fprintf
+#define vfprintf solcompat_vfprintf
+#define sprintf solcompat_sprintf
+#define vsprintf solcompat_vsprintf
 #define snprintf  solcompat_snprintf
 #define vsnprintf solcompat_vsnprintf
 #endif
 
 /* POSIX.1-2008 preadv / pwritev — scatter/gather I/O at offset */
-ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset);
-ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset);
+/* Declared by <sys/uio.h> above. */
 
 /* C99 variadic scanf family — libstdc++'s <cstdio> does `using ::vscanf`
  * etc. when _GLIBCXX_USE_C99_STDIO is enabled.  Solaris 7 libc does not

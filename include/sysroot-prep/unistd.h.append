@@ -21,6 +21,12 @@
 extern "C" {
 #endif
 
+/* GNU getcwd(NULL, 0) allocation; native positive-size behavior retained. */
+char *solcompat_getcwd(char *buffer, size_t size);
+#ifndef __cplusplus
+#define getcwd solcompat_getcwd
+#endif
+
 /* --- pipe2 / dup3 (POSIX 2008) --- */
 int pipe2(int pipefd[2], int flags);
 int dup3(int oldfd, int newfd, int flags);
@@ -52,9 +58,7 @@ unsigned int arc4random_uniform(unsigned int upper_bound);
 #define _SC_SYMLOOP_MAX 152
 #endif
 
-/* issetugid — BSD extension used by gnulib secure_getenv and sudo/
- * openssl/openssh privilege guards. libsolcompat implementation in
- * src/process.c compares real vs effective uid/gid. */
+/* Report privileged startup or credentials changed since exec. */
 int issetugid(void);
 
 /* copy_file_range — Linux 4.5 syscall. Solaris 7 lacks it;

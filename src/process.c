@@ -1,13 +1,13 @@
 /*
  * process.c — Missing process/pipe functions for Solaris 7
  *
- * daemon, err/warn family, pipe2, dup3, mkostemp
- * Ordered POSIX spawn support lives in src/spawn.c.
+ * daemon, err/warn family, pipe2, dup3, mkostemp, posix_spawn
  */
 
 #include <stdarg.h>   /* __gnuc_va_list used by Solaris 7 stdio.h prototypes */
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -141,19 +141,37 @@ getprogname(void)
 int
 pipe2(int pipefd[2], int flags)
 {
-    if (pipe(pipefd) < 0)
+    int ends[2], i, error;
+
+    if (flags & ~(O_NONBLOCK | O_CLOEXEC)) {
+        errno = EINVAL;
         return -1;
-
-    if (flags & O_NONBLOCK) {
-        fcntl(pipefd[0], F_SETFL, fcntl(pipefd[0], F_GETFL) | O_NONBLOCK);
-        fcntl(pipefd[1], F_SETFL, fcntl(pipefd[1], F_GETFL) | O_NONBLOCK);
     }
-    if (flags & O_CLOEXEC) {
-        fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
-        fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
+    if (!pipefd) {
+        errno = EFAULT;
+        return -1;
     }
-
+    if (pipe(ends) < 0)
+        return -1;
+    for (i = 0; i < 2; ++i) {
+        if (flags & O_NONBLOCK) {
+            int status = fcntl(ends[i], F_GETFL);
+            if (status < 0 || fcntl(ends[i], F_SETFL, status | O_NONBLOCK) < 0)
+                goto fail;
+        }
+        if ((flags & O_CLOEXEC) && fcntl(ends[i], F_SETFD, FD_CLOEXEC) < 0)
+            goto fail;
+    }
+    pipefd[0] = ends[0];
+    pipefd[1] = ends[1];
     return 0;
+
+fail:
+    error = errno;
+    close(ends[0]);
+    close(ends[1]);
+    errno = error;
+    return -1;
 }
 
 int
@@ -161,7 +179,7 @@ dup3(int oldfd, int newfd, int flags)
 {
     int ret;
 
-    if (oldfd == newfd) {
+    if (oldfd == newfd || (flags & ~O_CLOEXEC)) {
         errno = EINVAL;
         return -1;
     }
@@ -170,8 +188,12 @@ dup3(int oldfd, int newfd, int flags)
     if (ret < 0)
         return -1;
 
-    if (flags & O_CLOEXEC)
-        fcntl(newfd, F_SETFD, FD_CLOEXEC);
+    if ((flags & O_CLOEXEC) && fcntl(newfd, F_SETFD, FD_CLOEXEC) < 0) {
+        int error = errno;
+        close(newfd);
+        errno = error;
+        return -1;
+    }
 
     return ret;
 }
@@ -191,100 +213,87 @@ mkostemp(char *tmpl, int flags)
     return fd;
 }
 
-/* -----------------------------------------------------------------------
- * execvpe — execute a program, searching PATH from the provided environment.
- *
- * Solaris 7 has execve() (direct path, explicit environment) and execvp()
- * (PATH search, inherits environment) but not execvpe() (PATH search with
- * an explicit environment).  GNU tools increasingly depend on execvpe() to
- * spawn children in a clean, known environment.
- *
- * Algorithm:
- *   1. If filename contains a '/', execute directly via execve() — no search.
- *   2. Otherwise, find PATH in envp (the child's environment, not the
- *      caller's), falling back to the caller's PATH and then the default.
- *   3. Walk each colon-separated directory component, build a candidate
- *      path, and attempt execve().  EACCES is remembered but the search
- *      continues; any other non-ENOENT/ENOTDIR error terminates the loop.
- * ----------------------------------------------------------------------- */
+/*
+ * fork/exec spawn with ordered file actions and supported attributes.
+ * Unsupported attribute flags fail explicitly before creating a child.
+ */
+
+static void
+exec_candidate(const char *path, char *const argv[], char *const envp[], int shell_fallback)
+{
+    size_t n = 0, tail;
+    char **args;
+    int error;
+
+    execve(path, argv, envp);
+    if (!shell_fallback || errno != ENOEXEC)
+        return;
+    while (argv[n])
+        ++n;
+    tail = n ? n - 1 : 0;
+    if (tail > (size_t)-1 / sizeof(*args) - 3) {
+        errno = E2BIG;
+        return;
+    }
+    args = malloc((tail + 3) * sizeof(*args));
+    if (!args)
+        return;
+    args[0] = "/bin/sh";
+    args[1] = (char *)path;
+    if (tail)
+        memcpy(args + 2, argv + 1, tail * sizeof(*args));
+    args[tail + 2] = NULL;
+    execve(args[0], args, envp);
+    error = errno;
+    free(args);
+    errno = error;
+}
+
+static void
+search_exec(const char *file, const char *path, char *const argv[],
+    char *const envp[], int shell_fallback)
+{
+    const char *start, *end;
+    char candidate[PATH_MAX];
+    size_t dirlen, filelen = strlen(file);
+    int access_error = 0;
+    if (!filelen) {
+        errno = ENOENT;
+        return;
+    }
+    if (strchr(file, '/')) {
+        exec_candidate(file, argv, envp, shell_fallback);
+        return;
+    }
+    if (!path)
+        path = "/usr/bin:/bin";
+    start = path;
+    for (;;) {
+        end = strchr(start, ':');
+        dirlen = end ? (size_t)(end-start) : strlen(start);
+        if (dirlen + (dirlen ? 1 : 0) + filelen + 1 <= sizeof(candidate)) {
+            if (dirlen) {
+                memcpy(candidate, start, dirlen);
+                candidate[dirlen++] = '/';
+            }
+            memcpy(candidate+dirlen, file, filelen+1);
+            exec_candidate(candidate, argv, envp, shell_fallback);
+            if (errno == EACCES)
+                access_error = EACCES;
+            else if (errno != ENOENT && errno != ENOTDIR)
+                return;
+        }
+        if (!end)
+            break;
+        start = end+1;
+    }
+    errno = access_error ? access_error : ENOENT;
+}
+
 int
 execvpe(const char *filename, char *const argv[], char *const envp[])
 {
-    const char *search_path;
-    const char *path_env_value;
-    const char *component_start;
-    const char *component_end;
-    size_t      filename_length;
-    size_t      dir_length;
-    char        candidate_path[PATH_MAX];
-    int         saved_errno;
-    int         env_index;
-
-    /* If filename contains a slash, execute directly without PATH search */
-    if (strchr(filename, '/') != NULL)
-        return execve(filename, argv, envp);
-
-    filename_length = strlen(filename);
-
-    /* Search for PATH in the provided environment (envp), not the caller's */
-    path_env_value = NULL;
-    if (envp != NULL) {
-        for (env_index = 0; envp[env_index] != NULL; env_index++) {
-            if (strncmp(envp[env_index], "PATH=", 5) == 0) {
-                path_env_value = envp[env_index] + 5;
-                break;
-            }
-        }
-    }
-
-    /* Fall back to caller's PATH, then a sensible built-in default */
-    if (path_env_value != NULL)
-        search_path = path_env_value;
-    else
-        search_path = getenv("PATH");
-
-    if (search_path == NULL || search_path[0] == '\0')
-        search_path = "/usr/bin:/bin";
-
-    saved_errno     = 0;
-    component_start = search_path;
-
-    while (component_start != NULL) {
-        component_end = strchr(component_start, ':');
-        dir_length    = (component_end != NULL)
-                        ? (size_t)(component_end - component_start)
-                        : strlen(component_start);
-
-        if (dir_length == 0) {
-            /* Empty component means the current working directory */
-            if (filename_length + 3 <= sizeof(candidate_path)) {
-                candidate_path[0] = '.';
-                candidate_path[1] = '/';
-                memcpy(candidate_path + 2, filename, filename_length + 1);
-                execve(candidate_path, argv, envp);
-                if (errno == EACCES)
-                    saved_errno = EACCES;
-                else if (errno != ENOENT && errno != ENOTDIR)
-                    break;
-            }
-        } else if (dir_length + 1 + filename_length + 1 <= sizeof(candidate_path)) {
-            memcpy(candidate_path, component_start, dir_length);
-            candidate_path[dir_length] = '/';
-            memcpy(candidate_path + dir_length + 1, filename, filename_length + 1);
-            execve(candidate_path, argv, envp);
-            if (errno == EACCES)
-                saved_errno = EACCES;
-            else if (errno != ENOENT && errno != ENOTDIR)
-                break;
-        }
-
-        component_start = (component_end != NULL) ? component_end + 1 : NULL;
-    }
-
-    /* Report EACCES if that was the only kind of failure encountered */
-    if (saved_errno != 0)
-        errno = saved_errno;
-
+    search_exec(filename, getenv("PATH"), argv, envp, 1);
     return -1;
 }
 
@@ -341,23 +350,11 @@ getgrouplist(const char *user, gid_t group, gid_t *groups, int *ngroups)
     return result;
 }
 
-/*
- * issetugid — BSD/POSIX extension. Return 1 if the current process is
- * running with elevated privileges (real/effective uid or gid differ).
- * Solaris 7 has no equivalent; gnulib and many packages call this
- * unguarded. The check mirrors what glibc's issetugid does on systems
- * without AT_SECURE: compare real vs effective uids/gids.
- */
-int
-issetugid(void)
-{
-    return (getuid() != geteuid()) || (getgid() != getegid());
-}
-
 /* ==================================================================
  * pthread_spinlock emulation — maps spin to mutex. Correct under
- * process-private semantics; trades spinning for native mutex behavior.
- * Process-shared requests are rejected until that path is implemented.
+ * POSIX semantics; trades the perf characteristic of a true spin
+ * for portability. All 5 functions return pthread_mutex_* return
+ * codes directly.
  * ================================================================== */
 
 #include <pthread.h>
@@ -367,8 +364,7 @@ pthread_spin_init(pthread_spinlock_t *lock, int pshared)
 {
     pthread_mutexattr_t attr;
     int rv;
-    if (pshared != PTHREAD_PROCESS_PRIVATE)
-        return pshared == PTHREAD_PROCESS_SHARED ? ENOTSUP : EINVAL;
+    if (pshared != PTHREAD_PROCESS_PRIVATE) return ENOTSUP;
     if ((rv = pthread_mutexattr_init(&attr)) != 0)
         return rv;
     rv = pthread_mutex_init(&lock->_m, &attr);
@@ -381,42 +377,50 @@ int pthread_spin_lock(pthread_spinlock_t *lock)    { return pthread_mutex_lock(&
 int pthread_spin_trylock(pthread_spinlock_t *lock) { return pthread_mutex_trylock(&lock->_m); }
 int pthread_spin_unlock(pthread_spinlock_t *lock)  { return pthread_mutex_unlock(&lock->_m); }
 
-/* ==================================================================
- * pthread_rwlock_timed{rd,wr}lock — POSIX 2008 timed rwlock variants.
- * Solaris 7 has pthread_rwlock_{rd,wr}lock (blocking) and _try* (non-
- * blocking). We emulate the timed versions via a try-then-sleep loop
- * with 10ms polling granularity until the abs_timeout is reached.
- * ================================================================== */
+/* Timed locks are not cancellation points. Use the kernel poll directly
+ * for a short sleep and retry interrupted waits against CLOCK_REALTIME. */
+static int timed_lock_wait(const struct timespec *deadline)
+{
+    struct timespec now;
+    long long remaining;
+    int delay;
+    if (!deadline || deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L)
+        return EINVAL;
+    if (clock_gettime(CLOCK_REALTIME, &now) < 0)
+        return errno;
+    remaining = ((long long)deadline->tv_sec - now.tv_sec) * 1000000000LL +
+                deadline->tv_nsec - now.tv_nsec;
+    if (remaining <= 0)
+        return ETIMEDOUT;
+    delay = remaining >= 10000000 ? 10 : (int)((remaining + 999999) / 1000000);
+    if (syscall(SYS_poll, NULL, 0, delay) < 0 && errno != EINTR)
+        return errno;
+    return 0;
+}
+
+int pthread_mutex_timedlock(pthread_mutex_t *mutex, const struct timespec *deadline)
+{
+    int rc;
+    while ((rc = pthread_mutex_trylock(mutex)) == EBUSY) {
+        rc = timed_lock_wait(deadline);
+        if (rc)
+            break;
+    }
+    return rc;
+}
 
 static int
 rwlock_timed_common(pthread_rwlock_t *rwlock,
-                    const struct timespec *abs_timeout,
+                    const struct timespec *deadline,
                     int (*try_lock)(pthread_rwlock_t *))
 {
-    int rv;
-    struct timespec now;
-    const long poll_ns = 10L * 1000 * 1000;  /* 10ms */
-
-    if (abs_timeout == NULL)
-        return EINVAL;
-
-    for (;;) {
-        rv = try_lock(rwlock);
-        if (rv != EBUSY)
-            return rv;
-        if (clock_gettime(CLOCK_REALTIME, &now) != 0)
-            return errno;
-        if (now.tv_sec > abs_timeout->tv_sec ||
-            (now.tv_sec == abs_timeout->tv_sec && now.tv_nsec >= abs_timeout->tv_nsec))
-            return ETIMEDOUT;
-        /* Use poll() for the 10ms wait instead of nanosleep() so the
-           object file doesn't carry an unresolved nanosleep@@SUNW_0.7
-           reference that requires -lrt at final link. poll() lives in
-           Solaris 7 libc; millisecond precision is sufficient here. */
-        {
-            poll(NULL, 0, (int)(poll_ns / 1000000L));
-        }
+    int rc;
+    while ((rc = try_lock(rwlock)) == EBUSY) {
+        rc = timed_lock_wait(deadline);
+        if (rc)
+            break;
     }
+    return rc;
 }
 
 int
@@ -433,17 +437,18 @@ pthread_rwlock_timedwrlock(pthread_rwlock_t *rwlock, const struct timespec *abs_
 
 /* ==================================================================
  * Robust-mutex stubs — libsolcompat has no real robust mutex support.
- * Only stalled behavior is supported. Reject robust requests so callers
- * cannot mistake an ordinary mutex for one with owner-death recovery.
+ * Only the default stalled mode is available on Solaris 7.
  * ================================================================== */
 
 int
 pthread_mutexattr_setrobust(pthread_mutexattr_t *attr, int robustness)
 {
     (void)attr;
-    if (robustness != PTHREAD_MUTEX_STALLED && robustness != PTHREAD_MUTEX_ROBUST)
+    if (robustness == PTHREAD_MUTEX_ROBUST)
+        return ENOTSUP;
+    if (robustness != PTHREAD_MUTEX_STALLED)
         return EINVAL;
-    return robustness == PTHREAD_MUTEX_STALLED ? 0 : ENOTSUP;
+    return 0;
 }
 
 int

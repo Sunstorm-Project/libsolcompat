@@ -5,6 +5,8 @@
  */
 
 #include <stdlib.h>
+#include <ctype.h>
+#include <locale.h>
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
@@ -96,9 +98,8 @@ unsetenv(const char *name)
  * Fill 6 bytes of buffer with Base-62-ish random characters from the
  * TMPNAM_ALPHABET. Used by mkdtemp's TOCTOU-free loop below.
  *
- * Entropy source: getentropy (which in turn reads /dev/urandom; falls
- * back to the weak per-process mixer if SOLCOMPAT_ALLOW_WEAK_RANDOM is
- * set). If getentropy fails, we fall back to time^pid XOR state —
+ * Entropy source: getentropy. If unavailable, temporary name generation
+ * falls back to time^pid XOR state —
  * still predictable but at least non-static between processes.
  *
  * 62^6 = 5.68e10 possible suffixes per template, which is more than
@@ -360,42 +361,39 @@ qsort_r(void *base, size_t element_count, size_t element_size,
                     element_size, compare_fn, context_arg);
 }
 
-/*
- * strtof — C99 string-to-float conversion.
- * Solaris 7 libc has strtod() but not strtof().
- * This is a simple wrapper; precision is limited to what strtod provides,
- * which is fine since float is strictly narrower than double.
- */
-float
-strtof(const char *nptr, char **endptr)
-{
-    return (float)strtod(nptr, endptr);
-}
+extern int issetugid(void);
 
-/*
- * strtold — C99 string-to-long-double conversion.
- * On SPARC Solaris 7, long double is 128-bit quad precision in the ABI,
- * but GCC's soft-float implementation makes it effectively 64-bit
- * (same as double). This wrapper is sufficient.
- */
-long double
-strtold(const char *nptr, char **endptr)
-{
-    return (long double)strtod(nptr, endptr);
-}
-
-/*
- * secure_getenv — GNU extension.
- * Returns NULL if the program is running setuid/setgid.
- * Solaris 7 has no AT_SECURE auxiliary vector entry, so we just
- * check issetugid() if available, otherwise delegate to getenv().
- */
 char *
 secure_getenv(const char *name)
 {
-    /* Solaris 7 doesn't have issetugid() either, but getuid/geteuid
-     * are always available. */
-    if (getuid() != geteuid() || getgid() != getegid())
-        return NULL;
-    return getenv(name);
+    return issetugid() ? NULL : getenv(name);
 }
+
+/* Solaris handles the sign, base, range and digits once the first
+ * non-space byte has been identified in the requested locale. */
+static const char *integer_start(const char *s, int base, locale_t loc)
+{
+    if (base != 0 && (base < 2 || base > 36)) {
+        errno = EINVAL;
+        return NULL;
+    }
+    while (isspace_l((unsigned char)*s, loc)) ++s;
+    unsigned char c = *s;
+    if (c == '+' || c == '-' || (c >= '0' && c <= '9') ||
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return s;
+    return NULL;
+}
+
+#define LOCAL_INTEGER(type, name)                                            \
+type name##_l(const char *s, char **end, int base, locale_t loc)             \
+{                                                                            \
+    char *tail;                                                              \
+    const char *first = integer_start(s, base, loc);                         \
+    type value = first ? name(first, &tail, base) : 0;                       \
+    if (end) *end = first && tail != first ? tail : (char *)s;               \
+    return value;                                                            \
+}
+LOCAL_INTEGER(long, strtol)
+LOCAL_INTEGER(unsigned long, strtoul)
+LOCAL_INTEGER(long long, strtoll)
+LOCAL_INTEGER(unsigned long long, strtoull)

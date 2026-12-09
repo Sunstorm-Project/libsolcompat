@@ -4,6 +4,10 @@
 #include <stdio.h>
 #include <sys/wait.h>
 #include <signal.h>
+/* Load the installed socket redirect before substituting the test provider. */
+#include <sys/socket.h>
+#undef socket
+int audit_socket(int, int, int);
 #define open audit_open
 #define read audit_read
 #define close audit_close

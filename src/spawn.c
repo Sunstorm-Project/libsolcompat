@@ -171,7 +171,12 @@ static int apply_attributes(const posix_spawnattr_t *a) {
         memset(&dfl, 0, sizeof(dfl)); dfl.sa_handler = (__typeof__(dfl.sa_handler))SIG_DFL; sigemptyset(&dfl.sa_mask);
         for (signo = 1; signo < NSIG; ++signo)
             if (signo != SIGKILL && signo != SIGSTOP && sigismember(&a->__sd, signo) == 1 &&
-                sigaction(signo, &dfl, NULL) < 0) return errno;
+                sigaction(signo, &dfl, NULL) < 0) {
+                if (errno == EINVAL &&
+                    (signo == SIGWAITING || signo == SIGLWP || signo == SIGCANCEL))
+                    continue;
+                return errno;
+            }
     }
     if (a->__flags & POSIX_SPAWN_SETSIGMASK) {
         int error = pthread_sigmask(SIG_SETMASK, &a->__ss, NULL);
@@ -246,7 +251,8 @@ static int spawn_common(pid_t *pid, const char *file,
         result = errno; close(p[0]); close(p[1]);
         pthread_mutex_unlock(&spawn_fork_lock); return result;
     }
-    child = fork();
+    /* Solaris 7 fork() clones every thread when linked with libthread. */
+    child = fork1();
     if (child < 0) {
         result = errno; close(p[0]); close(p[1]);
         pthread_mutex_unlock(&spawn_fork_lock); return result;

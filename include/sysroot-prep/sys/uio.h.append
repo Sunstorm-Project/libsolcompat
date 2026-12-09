@@ -1,0 +1,19 @@
+#ifndef _SOLCOMPAT_SYS_UIO_H_APPEND
+#define _SOLCOMPAT_SYS_UIO_H_APPEND
+#ifdef __cplusplus
+extern "C" {
+#endif
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define preadv preadv64
+#define pwritev pwritev64
+#endif
+ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset);
+ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset);
+#if defined(_LARGEFILE64_SOURCE)
+ssize_t preadv64(int fd, const struct iovec *iov, int iovcnt, off64_t offset);
+ssize_t pwritev64(int fd, const struct iovec *iov, int iovcnt, off64_t offset);
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif /* _SOLCOMPAT_SYS_UIO_H_APPEND */

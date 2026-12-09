@@ -1,12 +1,4 @@
-/*
- * Part of libsolcompat sysroot — provides Linux-style getauxval() stub for Solaris 7
- *
- * Linux glibc's <sys/auxv.h> exposes getauxval() for querying ELF
- * auxiliary vector entries.  Solaris 7 has no equivalent.  This header
- * provides AT_* constants and a getauxval() stub that returns 0 (feature
- * not detected), so software like Qt 6 and libcrypto takes its fallback
- * path.
- */
+/* ELF startup information for Solaris 7 consumers. */
 #ifndef _SOLCOMPAT_SYSROOT_SYS_AUXV_H
 #define _SOLCOMPAT_SYSROOT_SYS_AUXV_H
 
@@ -79,12 +71,14 @@ extern "C" {
 #define AT_EXECFN    31
 #endif
 
-/*
- * getauxval — query an ELF auxiliary vector entry.
- *
- * Returns 0 on Solaris 7 (no aux vector mechanism), causing callers
- * to take their "feature not detected" fallback path.
- */
+/* Solaris exec-time credentials and machine identification. */
+#define AT_SUN_UID       2000
+#define AT_SUN_RUID      2001
+#define AT_SUN_GID       2002
+#define AT_SUN_RGID      2003
+#define AT_SUN_PLATFORM  2008
+
+/* Missing tags return zero and set errno to ENOENT. */
 extern unsigned long getauxval(unsigned long type);
 
 /* getisax — Solaris 9+ ISA extension query. Solaris 7 lacks it.

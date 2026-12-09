@@ -17,8 +17,8 @@ extern "C" {
 #endif
 
 /*
- * Solaris 7 only defines CLOCK_REALTIME (value 0).
- * We define additional clock IDs using values that don't conflict.
+ * Solaris uses realtime ID 0 or 3 depending on the caller's feature macros.
+ * Preserve the existing SST IDs for compatibility.
  */
 #ifndef CLOCK_MONOTONIC
 #define CLOCK_MONOTONIC          4   /* matches later Solaris */
@@ -35,6 +35,8 @@ extern "C" {
  * For CLOCK_REALTIME, delegates to the system implementation.
  * For CLOCK_MONOTONIC, uses gethrtime().
  * For CLOCK_PROCESS_CPUTIME_ID, uses getrusage().
+ * The thread CPU clock reads LWP usage when the caller owns its LWP.
+ * Solaris 7 multiplexed threads receive ENOTSUP.
  */
 int solcompat_clock_gettime(clockid_t clk_id, struct timespec *tp);
 #define clock_gettime solcompat_clock_gettime

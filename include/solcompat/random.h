@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <sys/types.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 /* Same Linux flag values as the installed sys/random.h overlay. */
 #ifndef GRND_NONBLOCK
@@ -27,6 +28,7 @@ extern "C" {
 
 void explicit_bzero(void *s, size_t n);
 
+ssize_t getrandom(void *buffer, size_t length, unsigned int flags);
 int getentropy(void *buffer, size_t length);
 ssize_t getrandom(void *buffer, size_t length, unsigned int flags);
 

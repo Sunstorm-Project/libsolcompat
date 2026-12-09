@@ -52,10 +52,8 @@
 #define O_DIRECTORY 0x1000000
 #endif
 
-/* O_NOFOLLOW — fail if path is a symlink (POSIX 2008) */
-#ifndef O_NOFOLLOW
-#define O_NOFOLLOW 0x20000
-#endif
+/* Solaris 7 cannot atomically reject a final symlink during open.
+ * Leave O_NOFOLLOW undefined so callers select their platform fallback. */
 
 /* POSIX 2008 file-control APIs declared in <fcntl.h> that Solaris 7
  * lacks. libsolcompat provides runtime implementations. Signatures
@@ -73,9 +71,16 @@ int openat(int dirfd, const char *pathname, int flags, ...);
 int openat64(int dirfd, const char *pathname, int flags, ...);
 #endif
 
-/* posix_fallocate — POSIX 2008. GCC 15.2's gcc/cp/module.cc calls it
- * unconditionally. Solaris 7 lacks it; libsolcompat implements via
- * ftruncate + write-extension. */
+/* posix_fallocate — POSIX 2008. GCC 15.3's gcc/cp/module.cc calls it
+ * when available. Solaris 7 lacks a reservation primitive. */
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define posix_fadvise posix_fadvise64
+#define posix_fallocate posix_fallocate64
+#endif
+#if defined(_LARGEFILE64_SOURCE)
+int posix_fadvise64(int fd, off64_t offset, off64_t len, int advice);
+int posix_fallocate64(int fd, off64_t offset, off64_t len);
+#endif
 int posix_fallocate(int fd, off_t offset, off_t len);
 
 /* posix_fadvise hints — POSIX 2008. Solaris 7 lacks them. xz

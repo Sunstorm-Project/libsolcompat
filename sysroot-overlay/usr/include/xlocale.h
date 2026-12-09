@@ -1,21 +1,9 @@
-/*
- * xlocale.h — POSIX 2008 per-thread locale for Solaris 7
- *
- * Solaris 7 has locale.h but not <xlocale.h>. Modern packages
- * (bash, coreutils, gettext, glib, openal-soft, openssl) include
- * this header expecting locale_t, newlocale, freelocale, uselocale,
- * duplocale, and the _l variants of string/number conversion
- * functions. On Solaris 7 these don't exist; we declare prototypes
- * with ENOTSUP-returning stubs or locale-ignoring fallbacks provided
- * by libsolcompat src/stdlib.c.
- *
- * Part of libsolcompat — https://github.com/Sunstorm-Project/libsolcompat
- */
-
+/* Solaris locale objects, classification and numeric conversion. */
 #ifndef _SOLCOMPAT_XLOCALE_H
 #define _SOLCOMPAT_XLOCALE_H
 
 #include <locale.h>
+#include <stdlib.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,16 +32,6 @@ locale_t newlocale(int category_mask, const char *locale, locale_t base);
 locale_t duplocale(locale_t loc);
 void     freelocale(locale_t loc);
 locale_t uselocale(locale_t newloc);
-
-/* _l variants — libsolcompat implementations ignore the locale and
- * fall through to the C-locale behavior. Sufficient for packages
- * that only call these to escape locale sensitivity. */
-long   strtol_l(const char *s, char **end, int base, locale_t loc);
-long long strtoll_l(const char *s, char **end, int base, locale_t loc);
-unsigned long strtoul_l(const char *s, char **end, int base, locale_t loc);
-unsigned long long strtoull_l(const char *s, char **end, int base, locale_t loc);
-double strtod_l(const char *s, char **end, locale_t loc);
-float  strtof_l(const char *s, char **end, locale_t loc);
 
 int    isalnum_l(int c, locale_t loc);
 int    isalpha_l(int c, locale_t loc);

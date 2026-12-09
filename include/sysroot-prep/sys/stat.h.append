@@ -57,6 +57,8 @@ extern int fstatat(int dirfd, const char *pathname,
 extern int fstatat64(int dirfd, const char *pathname, struct stat64 *statbuf, int flags);
 #endif
 extern int mkdirat(int dirfd, const char *pathname, mode_t mode);
+int mkfifoat(int dirfd, const char *pathname, mode_t mode);
+int mknodat(int dirfd, const char *pathname, mode_t mode, dev_t device);
 extern int fchmodat(int dirfd, const char *pathname,
                     mode_t mode, int flags);
 

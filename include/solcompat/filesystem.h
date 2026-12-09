@@ -50,11 +50,24 @@ int futimesat(int dirfd, const char *pathname, const struct timeval times[2]);
 int flock(int fd, int operation);
 
 /* --- scandir / alphasort --- */
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define _SOLCOMPAT_SCAN_NAME(name) __asm__(#name "64")
+#else
+#define _SOLCOMPAT_SCAN_NAME(name)
+#endif
 int scandir(const char *dirp, struct dirent ***namelist,
             int (*filter)(const struct dirent *),
-            int (*compar)(const struct dirent **, const struct dirent **));
+            int (*compar)(const struct dirent **, const struct dirent **)) _SOLCOMPAT_SCAN_NAME(scandir);
 
-int alphasort(const struct dirent **a, const struct dirent **b);
+int alphasort(const struct dirent **a, const struct dirent **b) _SOLCOMPAT_SCAN_NAME(alphasort);
+#undef _SOLCOMPAT_SCAN_NAME
+#if defined(_LARGEFILE64_SOURCE)
+int scandir64(const char *dirp, struct dirent64 ***namelist,
+              int (*filter)(const struct dirent64 *),
+              int (*compar)(const struct dirent64 **, const struct dirent64 **));
+int alphasort64(const struct dirent64 **a, const struct dirent64 **b);
+#endif
+
 
 /* --- fdopendir --- */
 DIR *fdopendir(int fd);
@@ -78,9 +91,17 @@ int dirfd(DIR *dir_stream);
 #define POSIX_FADV_WILLNEED   3
 #define POSIX_FADV_DONTNEED   4
 #endif
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+#define posix_fadvise posix_fadvise64
+#define posix_fallocate posix_fallocate64
+#endif
+#if defined(_LARGEFILE64_SOURCE)
+int posix_fadvise64(int fd, off64_t offset, off64_t len, int advice);
+int posix_fallocate64(int fd, off64_t offset, off64_t len);
+#endif
 int posix_fadvise(int fd, off_t offset, off_t len, int advice);
 
-/* --- posix_fallocate (emulated via ftruncate) --- */
+/* Space reservation is unsupported on Solaris 7. */
 int posix_fallocate(int fd, off_t offset, off_t len);
 
 #ifdef __cplusplus

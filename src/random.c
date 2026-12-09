@@ -24,6 +24,24 @@ extern char *secure_getenv(const char *);
 #define EGD_DEFAULT_SOCKET "/var/run/egd-pool"
 #define EGD_MAX_REQUEST 255
 
+/* The native pthread cleanup macros require _getfp from libthread.
+ * Programs using only libc run the same release path on normal return. */
+#pragma weak _getfp
+
+static void release_provider(void *argument)
+{
+    int *owned_fd = argument;
+    int saved_errno = errno;
+    if (*owned_fd >= 0) {
+        int old_state = PTHREAD_CANCEL_ENABLE;
+        if (_getfp) pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state);
+        close(*owned_fd);
+        *owned_fd = -1;
+        if (_getfp) pthread_setcancelstate(old_state, NULL);
+    }
+    errno = saved_errno;
+}
+
 /* Solaris 7 lacks MSG_NOSIGNAL. Block SIGPIPE only for this calling thread
  * and LWP while writing the request; consume only a newly generated signal.
  * Do not install a process-global signal handler or disturb a pending signal.
@@ -57,12 +75,14 @@ static int egd_write_request(int fd, const unsigned char request[2])
         }
     }
 restore:
+    /* Solaris libthread supplies its own signal mask while unwinding a
+     * cancelled thread. Restore the caller mask only on normal return. */
     pthread_sigmask(SIG_SETMASK, &thread_mask, NULL);
     syscall(SYS_sigprocmask, SIG_SETMASK, &kernel_mask, NULL);
     if (error) { errno = error; return -1; }
     return 0;
 }
-static int egd_connect(int nonblock)
+static int egd_connect(int *owned_fd, int nonblock)
 {
     const char *path = secure_getenv("SOLCOMPAT_EGD_SOCKET");
     struct sockaddr_un address;
@@ -70,6 +90,7 @@ static int egd_connect(int nonblock)
     if (!path || !*path) path = EGD_DEFAULT_SOCKET;
     if (strlen(path) >= sizeof(address.sun_path)) { errno = ENAMETOOLONG; return -1; }
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    *owned_fd = fd;
     if (fd < 0) return -1;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) goto fail;
     if (nonblock) {
@@ -83,12 +104,12 @@ static int egd_connect(int nonblock)
 fail:
     error = errno;
     if (nonblock && (error == EINPROGRESS || error == EWOULDBLOCK)) error = EAGAIN;
-    close(fd); errno = error; return -1;
+    errno = error; return -1;
 }
-static ssize_t egd_read(void *buf, size_t length, unsigned flags)
+static ssize_t egd_read(int *owned_fd, void *buf, size_t length, unsigned flags)
 {
     int nonblock = !!(flags & GRND_NONBLOCK), error = 0;
-    int fd = egd_connect(nonblock);
+    int fd = egd_connect(owned_fd, nonblock);
     unsigned char *out = buf;
     size_t total = 0;
     if (fd < 0) return -1;
@@ -116,11 +137,10 @@ static ssize_t egd_read(void *buf, size_t length, unsigned flags)
          * another request or reconnects to fill the original length. */
         if (error || nonblock) break;
     }
-    close(fd);
     if (total) return (ssize_t)total;
     errno = error ? error : EIO; return -1;
 }
-static ssize_t provider_read(void *buf, size_t length, unsigned flags)
+static ssize_t read_from_provider(int *owned_fd, void *buf, size_t length, unsigned flags)
 {
     int fd, error, open_flags = O_RDONLY;
     ssize_t n;
@@ -130,11 +150,12 @@ static ssize_t provider_read(void *buf, size_t length, unsigned flags)
     if (fd < 0 && !(flags & GRND_RANDOM)) fd = open("/dev/random", open_flags);
     if (fd < 0 && errno == EINTR) return -1;
     if (fd >= 0) {
-        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { error = errno; close(fd); errno = error; return -1; }
+        *owned_fd = fd;
+        if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return -1;
         do { n = read(fd, buf, length); }
         while (n < 0 && errno == EINTR && length <= 256 && !(flags & GRND_RANDOM));
         error = n == 0 ? EIO : errno;
-        close(fd);
+        release_provider(owned_fd);
         if (n > 0) return n;
         errno = error;
         if (error == EFAULT || error == EINTR || error == EAGAIN || (flags & GRND_RANDOM)) return -1;
@@ -143,7 +164,22 @@ static ssize_t provider_read(void *buf, size_t length, unsigned flags)
         if (errno == ENOENT || errno == ENODEV || errno == ENXIO) errno = ENOTSUP;
         return -1;
     }
-    return egd_read(buf, length, flags);
+    return egd_read(owned_fd, buf, length, flags);
+}
+
+static ssize_t provider_read(void *buf, size_t length, unsigned flags)
+{
+    int owned_fd = -1;
+    ssize_t result;
+    if (_getfp) {
+        pthread_cleanup_push(release_provider, &owned_fd);
+        result = read_from_provider(&owned_fd, buf, length, flags);
+        pthread_cleanup_pop(0);
+    } else {
+        result = read_from_provider(&owned_fd, buf, length, flags);
+    }
+    release_provider(&owned_fd);
+    return result;
 }
 static int get_random_bytes(void *buf, size_t length)
 {
@@ -200,8 +236,15 @@ getentropy(void *buffer, size_t length)
     }
 
     if (length && buffer == NULL) { errno = EFAULT; return -1; }
-    if (get_random_bytes(buffer, length) == 0)
-        return 0;
+    /* getentropy has no deferred cancellation point, including while it
+     * waits for an EGD reply. getrandom retains cancellable provider I/O. */
+    int old_state = PTHREAD_CANCEL_ENABLE;
+    if (_getfp) pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &old_state);
+    int result = get_random_bytes(buffer, length);
+    int error = errno;
+    if (_getfp) pthread_setcancelstate(old_state, NULL);
+    errno = error;
+    if (result == 0) return 0;
 
     /*
      * No /dev/random or /dev/urandom available.

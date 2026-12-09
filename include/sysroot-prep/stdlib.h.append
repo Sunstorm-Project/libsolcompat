@@ -32,9 +32,19 @@
 #ifndef _SOLCOMPAT_STDLIB_H_APPEND
 #define _SOLCOMPAT_STDLIB_H_APPEND
 
+#ifndef _SOLCOMPAT_LOCALE_T
+#define _SOLCOMPAT_LOCALE_T
+typedef struct _sol_locale_s *locale_t;
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* The native macro reads the process locale. */
+size_t solcompat_mb_cur_max(void);
+#undef MB_CUR_MAX
+#define MB_CUR_MAX (solcompat_mb_cur_max())
 
 /* C11 aligned_alloc — libstdc++ <cstdlib> does `using ::aligned_alloc`.
  * size_t is already defined by the sysroot stdlib.h above us. */
@@ -55,37 +65,18 @@ int posix_memalign(void **memptr, size_t alignment, size_t size);
  * via stdlib.h and call them without checking _GLIBCXX_HAVE_*. */
 void _Exit(int status);
 
-/* C99 long long arithmetic — Solaris 7 stdlib.h gates these behind
- *   #if __STDC__ - 0 == 0 && !defined(_NO_LONGLONG)
- * which GCC's fixincludes rewrites in include-fixed/stdlib.h to
- *   #if !defined(__STRICT_ANSI__) && !defined(_NO_LONGLONG)
- * so under strict-ANSI modes (-std=c99/-std=c11/-std=c++17) the block
- * is skipped and cmake 4.3.1's libstdc++ <cstdlib> (which does
- * `using ::lldiv_t`/`using ::llabs`) fails to compile.
- *
- * Declare the missing entities only under __STRICT_ANSI__ — when the
- * strict-mode gate skipped the Solaris/include-fixed block and there is
- * no live competing definition.  Under non-strict modes (gnu17 etc.)
- * include-fixed already provides them, and our append must not
- * redeclare the anonymous-struct lldiv_t typedef (which would be a
- * distinct type and trigger "conflicting types" errors).
- *
- * Implementations come from Solaris 7 libc weak symbols (llabs, lldiv,
- * atoll, strtoll, strtoull are all exported from libc.so.1). */
-/* Mirror Solaris's own gate (`__STDC__ - 0 == 0`) inverted: declare
- * lldiv_t + llabs + lldiv exactly when the Solaris block above was
- * skipped.  Solaris's block fires only when __STDC__ is 0 or undefined
- * (gnu/gnu++ modes); in strict C99/C11/C++17 modes __STDC__ is 1 and
- * the Solaris block is skipped — that's when we need to declare.
- * Using the same preprocessor form avoids any mismatch between "who
- * declared it". */
-#if __STDC__ - 0 != 0 && !defined(_NO_LONGLONG)
+/* Solaris and GCC's fixed header use different feature tests for the
+ * native typedef. Header installation marks the declaration in its own
+ * conditional block, so the fallback is used only when it was skipped. */
+#ifndef _NO_LONGLONG
+#ifndef _SOLCOMPAT_NATIVE_LLDIV_T
 typedef struct {
     long long quot;
     long long rem;
 } lldiv_t;
-long long            llabs(long long j);
-lldiv_t              lldiv(long long numer, long long denom);
+#endif
+long long llabs(long long j);
+lldiv_t lldiv(long long numer, long long denom);
 #endif
 
 long long            atoll(const char *nptr);
@@ -123,21 +114,23 @@ void __cxa_finalize(void *);
 int mkostemp(char *template_path, int flags);
 
 /* GNU secure_getenv — getenv that returns NULL if running setuid/setgid.
- * On Solaris 7 we simply delegate to getenv (no AT_SECURE). */
+ * Suppress environment access for a privileged start or changed IDs. */
 char *secure_getenv(const char *name);
 
 /* POSIX 2008 posix_openpt — open unused pseudo-terminal master.
  * libsolcompat implements it over /dev/ptmx in src/pty.c. */
 int posix_openpt(int flags);
 
-/* C99 string to float conversions — libstdc++'s <cstdlib> does
- * `using ::strtof` and `using ::strtold`.  Solaris 7 libc has strtod()
- * but not strtof() or strtold(); libsolcompat provides implementations
- * in src/stdlib.c.  strtof_l / strtold_l are GNU extensions that some
- * packages reference; they are not declared here because libsolcompat
- * does not implement locale-sensitive variants. */
-float       strtof(const char *nptr, char **endptr);
-long double strtold(const char *nptr, char **endptr);
+float strtof(const char *s, char **end);
+long double strtold(const char *s, char **end);
+
+float strtof_l(const char *s, char **end, locale_t loc);
+double strtod_l(const char *s, char **end, locale_t loc);
+long double strtold_l(const char *s, char **end, locale_t loc);
+long strtol_l(const char *s, char **end, int base, locale_t loc);
+unsigned long strtoul_l(const char *s, char **end, int base, locale_t loc);
+long long strtoll_l(const char *s, char **end, int base, locale_t loc);
+unsigned long long strtoull_l(const char *s, char **end, int base, locale_t loc);
 
 #ifdef __cplusplus
 }

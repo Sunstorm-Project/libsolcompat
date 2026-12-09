@@ -47,6 +47,9 @@ build_libsolcompat() {
     # on both fast-path and legacy.
     cp "${LIBSOLCOMPAT}/README.md" "${dest}${PREFIX}/share/doc/solcompat/" 2>/dev/null || true
     cp "${LIBSOLCOMPAT}/LICENSE"   "${dest}${PREFIX}/share/doc/solcompat/" 2>/dev/null || true
+    if [ -f "${LIBSOLCOMPAT}/MATH-NOTICES" ]; then
+        cp "${LIBSOLCOMPAT}/MATH-NOTICES" "${dest}${PREFIX}/share/doc/solcompat/" || return 1
+    fi
 
     pkg_staging "${PKG_CODE}" "${VERSION}" "${dest}" "${PACKAGES_DIR}/libsolcompat"
 }

@@ -4,6 +4,11 @@
 #include <stdio.h>
 #include <sys/random.h>
 #include <sys/wait.h>
+/* Load the installed socket redirect before substituting the test provider. */
+#include <sys/socket.h>
+int io_connect(int, const struct sockaddr *, socklen_t);
+#undef socket
+int io_socket(int, int, int);
 #define open io_open
 #define read io_read
 #define write io_write
