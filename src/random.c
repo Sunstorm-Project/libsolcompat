@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <pthread.h>
+#include <poll.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -82,9 +83,21 @@ restore:
     if (error) { errno = error; return -1; }
     return 0;
 }
-static int egd_connect(int *owned_fd, int nonblock)
+static int egd_wait(int fd, short events, long long deadline)
 {
-    const char *path = secure_getenv("SOLCOMPAT_EGD_SOCKET");
+    struct pollfd ready = { fd, events, 0 };
+    long long remaining = deadline - gethrtime();
+    int result;
+    if (remaining <= 0) { errno = EAGAIN; return -1; }
+    result = poll(&ready, 1, (int)((remaining + 999999) / 1000000));
+    if (result > 0) return 0;
+    if (result == 0) errno = EAGAIN;
+    return -1;
+}
+
+static int egd_connect(int *owned_fd, int nonblock, long long deadline)
+{
+    const char *path = deadline ? EGD_DEFAULT_SOCKET : secure_getenv("SOLCOMPAT_EGD_SOCKET");
     struct sockaddr_un address;
     int fd, error, bits;
     if (!path || !*path) path = EGD_DEFAULT_SOCKET;
@@ -99,17 +112,32 @@ static int egd_connect(int *owned_fd, int nonblock)
     }
     memset(&address, 0, sizeof address); address.sun_family = AF_UNIX;
     strcpy(address.sun_path, path);
-    if (connect(fd, (struct sockaddr *)&address, sizeof address) < 0) goto fail;
+    if (connect(fd, (struct sockaddr *)&address, sizeof address) < 0) {
+        socklen_t size = sizeof error;
+        if (!deadline || (errno != EINPROGRESS && errno != EWOULDBLOCK)) goto fail;
+        if (egd_wait(fd, POLLOUT, deadline) < 0) goto fail;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0) goto fail;
+        if (error) { errno = error; goto fail; }
+    }
     return fd;
 fail:
     error = errno;
     if (nonblock && (error == EINPROGRESS || error == EWOULDBLOCK)) error = EAGAIN;
     errno = error; return -1;
 }
-static ssize_t egd_read(int *owned_fd, void *buf, size_t length, unsigned flags)
+/* A startup request may wait briefly for a reply to command 1. The
+ * socket stays nonblocking and the same deadline covers the whole reply. */
+static ssize_t egd_read_reply(int fd, void *buf, size_t length, long long deadline)
+{
+    if (deadline && egd_wait(fd, POLLIN, deadline) < 0) return -1;
+    return read(fd, buf, length);
+}
+
+static ssize_t egd_read(int *owned_fd, void *buf, size_t length, unsigned flags, int startup)
 {
     int nonblock = !!(flags & GRND_NONBLOCK), error = 0;
-    int fd = egd_connect(owned_fd, nonblock);
+    long long deadline = startup ? gethrtime() + 100000000LL : 0;
+    int fd = egd_connect(owned_fd, nonblock, deadline);
     unsigned char *out = buf;
     size_t total = 0;
     if (fd < 0) return -1;
@@ -121,14 +149,14 @@ static ssize_t egd_read(int *owned_fd, void *buf, size_t length, unsigned flags)
         if (egd_write_request(fd, request) < 0) { error = errno; break; }
         if (nonblock) {
             ssize_t n;
-            do { n = read(fd, &available, 1); } while (n < 0 && errno == EINTR);
+            do { n = egd_read_reply(fd, &available, 1, deadline); } while (n < 0 && errno == EINTR);
             if (n != 1) { error = n < 0 ? errno : EIO; break; }
             if (available > chunk) { error = EIO; break; }
             if (!available) { error = EAGAIN; break; }
             chunk = available;
         }
         while (got < chunk) {
-            ssize_t n = read(fd, out + total, chunk - got);
+            ssize_t n = egd_read_reply(fd, out + total, chunk - got, deadline);
             if (n < 0 && errno == EINTR && length <= 256) continue;
             if (n <= 0) { error = n < 0 ? errno : EIO; break; }
             got += (size_t)n; total += (size_t)n;
@@ -140,7 +168,7 @@ static ssize_t egd_read(int *owned_fd, void *buf, size_t length, unsigned flags)
     if (total) return (ssize_t)total;
     errno = error ? error : EIO; return -1;
 }
-static ssize_t read_from_provider(int *owned_fd, void *buf, size_t length, unsigned flags)
+static ssize_t read_from_provider(int *owned_fd, void *buf, size_t length, unsigned flags, int startup)
 {
     int fd, error, open_flags = O_RDONLY;
     ssize_t n;
@@ -164,7 +192,7 @@ static ssize_t read_from_provider(int *owned_fd, void *buf, size_t length, unsig
         if (errno == ENOENT || errno == ENODEV || errno == ENXIO) errno = ENOTSUP;
         return -1;
     }
-    return egd_read(owned_fd, buf, length, flags);
+    return egd_read(owned_fd, buf, length, flags, startup);
 }
 
 static ssize_t provider_read(void *buf, size_t length, unsigned flags)
@@ -173,14 +201,25 @@ static ssize_t provider_read(void *buf, size_t length, unsigned flags)
     ssize_t result;
     if (_getfp) {
         pthread_cleanup_push(release_provider, &owned_fd);
-        result = read_from_provider(&owned_fd, buf, length, flags);
+        result = read_from_provider(&owned_fd, buf, length, flags, 0);
         pthread_cleanup_pop(0);
     } else {
-        result = read_from_provider(&owned_fd, buf, length, flags);
+        result = read_from_provider(&owned_fd, buf, length, flags, 0);
     }
     release_provider(&owned_fd);
     return result;
 }
+/* Used by the stack guard constructor. Ignore the public random API's
+ * environment overrides and never wait for the daemon to gather entropy. */
+__attribute__((visibility("hidden")))
+int solcompat_ssp_random(void *buf, size_t length)
+{
+    int owned_fd = -1;
+    ssize_t result = read_from_provider(&owned_fd, buf, length, GRND_NONBLOCK, 1);
+    release_provider(&owned_fd);
+    return result == (ssize_t)length ? 0 : -1;
+}
+
 static int get_random_bytes(void *buf, size_t length)
 {
     size_t done = 0;

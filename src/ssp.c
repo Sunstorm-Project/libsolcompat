@@ -13,10 +13,11 @@
 #include <stdarg.h>   /* before stdio.h: defines __gnuc_va_list */
 #include <stdio.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <string.h>
 #include <time.h>
 #include <sys/types.h>
+
+__attribute__((visibility("hidden"))) int solcompat_ssp_random(void *, size_t);
 
 /* The canary value — initialized at load time via constructor */
 void *__stack_chk_guard = 0;
@@ -62,24 +63,34 @@ mix_weak_canary_bytes(unsigned char *out)
     out[0] = 0;
 }
 
-static void __attribute__((constructor))
+#if defined(__sun) && defined(__sparc)
+#define SSP_INIT_ATTR __attribute__((used, no_stack_protector))
+#else
+#define SSP_INIT_ATTR __attribute__((constructor, no_stack_protector))
+#endif
+
+static void SSP_INIT_ATTR
 __stack_chk_guard_init(void)
 {
-    int fd;
-    /* Try the kernel random device first, when available. */
-    fd = open("/dev/urandom", O_RDONLY);
-    if (fd >= 0) {
-        ssize_t got = read(fd, &__stack_chk_guard, sizeof(__stack_chk_guard));
-        close(fd);
-        /* Zero or short reads use the fallback, after closing exactly once. */
-        if (got == (ssize_t)sizeof(__stack_chk_guard) && __stack_chk_guard != 0)
-            return;
+    void *guard;
+    if (solcompat_ssp_random(&guard, sizeof(guard)) == 0 && guard != 0) {
+        __stack_chk_guard = guard;
+        return;
     }
     /* Fallback: per-process weak canary. Better than the fixed
      * 0x00,0x00,'\n',0xff pattern (which was identical across every
      * process and made SSP a no-op). Still not cryptographic. */
     mix_weak_canary_bytes((unsigned char *)&__stack_chk_guard);
 }
+
+#if defined(__sun) && defined(__sparc)
+/* Solaris 7 rtld invokes DT_INIT but ignores DT_INIT_ARRAY. Keep this
+ * initializer in the legacy entry point even when GCC uses .init_array. */
+__asm__(".pushsection .init, #alloc, #execinstr\n"
+        "call __stack_chk_guard_init\n"
+        "nop\n"
+        ".popsection");
+#endif
 
 void __attribute__((noreturn))
 __stack_chk_fail(void)

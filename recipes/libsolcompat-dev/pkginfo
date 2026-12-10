@@ -1,7 +1,7 @@
 PKG="lsolca"
 NAME="libsolcompat static archive (build-system only)"
 ARCH="sparc"
-VERSION="1.0.1,REV=1"
+VERSION="1.0.1,REV=2"
 CATEGORY="system"
 VENDOR="Sunstorm Project"
 BASEDIR="/opt/sst"
