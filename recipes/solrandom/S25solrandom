@@ -1,0 +1,23 @@
+#!/sbin/sh
+# Collect fresh entropy on each start, including first boot.
+set -eu
+case "${1:-start}" in start) ;; *) exit 0 ;; esac
+node=/devices/pseudo/solrandom@0:urandom
+if ls -ld /dev/urandom >/dev/null 2>&1; then
+    test -h /dev/urandom || exit 0
+    target=`LC_ALL=C ls -ld /dev/urandom | /usr/bin/nawk '{print $NF}'`
+    test "$target" = "$node" || exit 0
+fi
+if grep '^solrandom[ 	]' /etc/name_to_major >/dev/null 2>&1; then
+    test -c "$node" || /usr/sbin/drvconfig -i solrandom
+else
+    /usr/sbin/add_drv -m 'urandom 0444 root sys,seed 0200 root sys' solrandom
+    /usr/sbin/drvconfig -i solrandom
+fi
+test -c "$node"
+if /opt/sst/sbin/solrandom-seed; then
+    test -h /dev/urandom || ln -s "$node" /dev/urandom
+else
+    echo 'solrandom: seed failed. Device remains unavailable on first boot.' >&2
+    exit 1
+fi

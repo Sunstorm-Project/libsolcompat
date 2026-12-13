@@ -3,7 +3,7 @@ VERSION="1.0.3"
 URL=""
 SHA256=""
 
-# SSTlsolc-dev — libsolcompat static archive. Cross-build sysroot uses
+# lsolca — libsolcompat static archive. Cross-build sysroot uses
 # this for any static-link fallback scenarios during toolchain bootstrap
 # and package builds. Never shipped to Solaris targets (publish=no).
 #
@@ -33,7 +33,7 @@ build_libsolcompat_dev() {
     cp "${a_src}" "${dest}/usr/lib/libsolcompat.a"
 
     cat > "${dest}${PREFIX}/share/doc/solcompat-dev/README" << 'DEV_README_EOF'
-SSTlsolc-dev — libsolcompat static archive for cross-build sysroot use.
+lsolca — libsolcompat static archive for cross-build sysroot use.
 This package is build-system-only (traits: publish=no). Do not install
 on Solaris 7 target systems. The runtime companion SSTlsolc ships
 libsolcompat.so.1 which is sufficient for target runtime.

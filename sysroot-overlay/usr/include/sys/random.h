@@ -5,7 +5,7 @@
  * getrandom.c and packages using it (bash, coreutils, Python, git,
  * openssl, openssh, gettext, sudo, wget) include this header
  * unconditionally. libsolcompat's src/random.c provides an
- * implementation backed by SUNWski devices or EGD/prngd. Returning partial
+ * implementation backed by kernel devices or explicit EGD. Returning partial
  * data, EAGAIN and EINTR is supported; getentropy remains all-or-error.
  *
  * Part of libsolcompat — https://github.com/Sunstorm-Project/libsolcompat

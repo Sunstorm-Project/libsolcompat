@@ -1,0 +1,6 @@
+#!/sbin/sh
+set -eu
+if grep '^sst_random[ 	]' /etc/name_to_major >/dev/null 2>&1; then
+    echo 'Remove the previous SSTrand preview with pkgrm before installing solrandom.' >&2
+    exit 1
+fi

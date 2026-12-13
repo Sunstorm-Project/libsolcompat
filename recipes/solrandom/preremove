@@ -1,0 +1,15 @@
+#!/sbin/sh
+set -eu
+
+if grep '^solrandom[ 	]' /etc/name_to_major >/dev/null 2>&1; then
+    if test -c /devices/pseudo/solrandom@0:seed; then
+        /opt/sst/sbin/solrandom-seed --stop || exit 1
+    fi
+    /usr/sbin/rem_drv solrandom
+fi
+if test -h /dev/urandom; then
+    target=`LC_ALL=C ls -ld /dev/urandom | /usr/bin/nawk '{print $NF}'`
+    if test "$target" = /devices/pseudo/solrandom@0:urandom; then
+        rm /dev/urandom
+    fi
+fi

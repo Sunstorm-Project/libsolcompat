@@ -1,4 +1,4 @@
-/* Solaris 7 randomness from SUNWski devices or an EGD/prngd socket.
+/* Solaris 7 randomness from kernel devices or an explicitly configured EGD socket.
  * Secure APIs never synthesize entropy unless the explicit development-only
  * SOLCOMPAT_ALLOW_WEAK_RANDOM=1 option is set. */
 #include <stdlib.h>
@@ -22,7 +22,6 @@ extern long long gethrtime(void);
  * ABI). Its libc wrapper dispatches through libpthread when present. */
 extern int __posix_sigwait(const sigset_t *, int *);
 extern char *secure_getenv(const char *);
-#define EGD_DEFAULT_SOCKET "/var/run/egd-pool"
 #define EGD_MAX_REQUEST 255
 
 /* The native pthread cleanup macros require _getfp from libthread.
@@ -97,10 +96,10 @@ static int egd_wait(int fd, short events, long long deadline)
 
 static int egd_connect(int *owned_fd, int nonblock, long long deadline)
 {
-    const char *path = deadline ? EGD_DEFAULT_SOCKET : secure_getenv("SOLCOMPAT_EGD_SOCKET");
+    const char *path = deadline ? NULL : secure_getenv("SOLCOMPAT_EGD_SOCKET");
     struct sockaddr_un address;
     int fd, error, bits;
-    if (!path || !*path) path = EGD_DEFAULT_SOCKET;
+    if (!path || !*path) { errno = ENOENT; return -1; }
     if (strlen(path) >= sizeof(address.sun_path)) { errno = ENAMETOOLONG; return -1; }
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
     *owned_fd = fd;
@@ -175,7 +174,7 @@ static ssize_t read_from_provider(int *owned_fd, void *buf, size_t length, unsig
     if (flags & GRND_NONBLOCK) open_flags |= O_NONBLOCK;
     fd = open(flags & GRND_RANDOM ? "/dev/random" : "/dev/urandom", open_flags);
     if (fd < 0 && errno == EINTR) return -1;
-    if (fd < 0 && !(flags & GRND_RANDOM)) fd = open("/dev/random", open_flags);
+    if (fd < 0 && (errno == ENOENT || errno == ENODEV || errno == ENXIO) && !(flags & GRND_RANDOM)) fd = open("/dev/random", open_flags);
     if (fd < 0 && errno == EINTR) return -1;
     if (fd >= 0) {
         *owned_fd = fd;
@@ -192,6 +191,7 @@ static ssize_t read_from_provider(int *owned_fd, void *buf, size_t length, unsig
         if (errno == ENOENT || errno == ENODEV || errno == ENXIO) errno = ENOTSUP;
         return -1;
     }
+    if (startup || (errno != ENOENT && errno != ENODEV && errno != ENXIO)) return -1;
     return egd_read(owned_fd, buf, length, flags, startup);
 }
 
@@ -300,7 +300,7 @@ getentropy(void *buffer, size_t length)
      *
      * Base Solaris 7 without SUNWski has neither /dev/random nor
      * /dev/urandom, so this path is hit by default on vanilla installs.
-     * The right remediation is to ship SUNWski or a userspace RNG;
+     * The right remediation is to install SSTrand;
      * libsolcompat refuses to paper over its absence with an LCG.
      */
     if (errno == EFAULT) return -1;

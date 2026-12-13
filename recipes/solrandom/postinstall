@@ -1,0 +1,5 @@
+#!/sbin/sh
+set -eu
+# A live install must provide entropy before any dependent package starts.
+/etc/rc2.d/S25solrandom start
+dd if=/dev/urandom of=/dev/null bs=32 count=1

@@ -36,8 +36,7 @@ void *__stack_chk_guard = 0;
  * This fallback mixes gethrtime (high-resolution monotonic time), getpid,
  * time(NULL), and a stack address into a 4-byte canary. This provides
  * weak per-process variation, not cryptographic guessing resistance.
- * SUNWski can provide the kernel random device. prngd provides a separate
- * EGD socket; running it does not create /dev/urandom.
+ * SSTrand supplies the kernel random device before dependent services start.
  */
 static void
 mix_weak_canary_bytes(unsigned char *out)

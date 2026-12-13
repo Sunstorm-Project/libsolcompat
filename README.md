@@ -41,3 +41,12 @@ call can then keep waiting after the signal arrives.
 ## License
 
 [MIT license](LICENSE) · [Bundled code notices](MATH-NOTICES)
+
+## Solaris randomness
+
+The independent [solrandom](solrandom/README.md) kernel driver and one-shot
+seed helper ship in SSTrand. Install it before SSTlsolc. The runtime uses
+/dev/urandom directly. No entropy daemon starts or is required. A caller
+can explicitly configure an external EGD socket on systems lacking both
+devices. Startup never uses this override. The libsolcompat-dev recipe
+produces lsolca, a build-only archive excluded from publication.

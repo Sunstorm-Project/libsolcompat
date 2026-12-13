@@ -3,7 +3,7 @@
 # Exit 0 = pass; non-zero = fail.
 #
 # SSTlsolc ships libsolcompat.so.1 + libsolcompat.so symlink at /opt/sst/lib.
-# The static archive libsolcompat.a lives in SSTlsolc-dev which is a
+# The static archive libsolcompat.a lives in lsolca which is a
 # build-system-only package not shipped to Solaris targets.
 
 set -e

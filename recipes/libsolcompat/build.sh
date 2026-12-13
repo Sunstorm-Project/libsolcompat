@@ -7,7 +7,7 @@ SHA256=""
 # symlink at /opt/sst/lib. Shipped to Solaris targets.
 #
 # The static archive libsolcompat.a lives in a companion package,
-# SSTlsolc-dev (see packages/libsolcompat-dev/), which is build-
+# lsolca (see packages/libsolcompat-dev/), which is build-
 # system-only and filtered out of release uploads via publish=no.
 build_libsolcompat() {
     banner "Building: libsolcompat (runtime shared library)"

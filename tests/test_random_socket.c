@@ -52,6 +52,7 @@ static int scenario(int which) {
     if (sigismember(&current, SIGPIPE) != (which == 1 || which == 2)) { fprintf(stderr,"mask=%d case=%d\n",sigismember(&current,SIGPIPE),which); return 1; } return 0;
 }
 int main(void) {
+    if (setenv("SOLCOMPAT_EGD_SOCKET", "/tmp/mock-entropy", 1)) return 1;
     int i, failed = 0;
     unsetenv("SOLCOMPAT_ALLOW_WEAK_RANDOM");
     for (i = 0; i < 4; ++i) {

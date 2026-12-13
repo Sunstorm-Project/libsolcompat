@@ -103,13 +103,14 @@ static int run(void) {
         if (geteuid() != 0 || setreuid(12345, 0) != 0) return 77;
         setenv("SOLCOMPAT_EGD_SOCKET", "/tmp/untrusted-entropy", 1);
         n = getrandom(buf, 4, 0);
-        return n != 4 || strcmp(connected_path, "/var/run/egd-pool");
+        return n != -1 || connected_path[0] != 0;
     }
     if (scenario == 18) { n = getrandom(buf, 4, GRND_RANDOM); return n != -1 || errno != EINTR; }
     if (scenario == 17) return getrandom(buf, 32, GRND_INSECURE) != 5 || command[0] != 1 || !(socket_flags & O_NONBLOCK);
     n = getrandom(buf, 32, GRND_NONBLOCK); return n != -1 || errno != EAGAIN;
 }
 int main(void) {
+    if (setenv("SOLCOMPAT_EGD_SOCKET", "/tmp/mock-entropy", 1)) return 1;
     int i, failures = 0;
     unsetenv("SOLCOMPAT_ALLOW_WEAK_RANDOM");
     for (i = 0; i < 19; ++i) {

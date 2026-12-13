@@ -1,4 +1,4 @@
-# Package traits — SSTlsolc-dev (build-system only)
+# Package traits — lsolca (build-system only)
 # Static archive for cross-build sysroot. Filtered from release uploads.
 workload_profileable=no
 loop_heavy=no
