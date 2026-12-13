@@ -289,6 +289,8 @@ install-native-headers:
 # The sysroot contains NO references to solcompat/ in any header path.
 # libsolcompat is a pure linking artifact — the sysroot IS the API.
 install-headers:
+	@ice="$(SYSROOT)/usr/openwin/include/X11/ICE/ICElib.h"; \
+	if test -f "$$ice"; then $(PYTHON) tools/prepare-ice-header.py "$$ice"; fi
 	@if test -f "$(SYSROOT)/usr/include/link.h"; then $(PYTHON) tools/prepare-link-header.py "$(SYSROOT)/usr/include/link.h"; fi
 	@echo ""
 	@echo "=== libsolcompat install-headers ==="
