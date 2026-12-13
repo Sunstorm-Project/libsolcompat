@@ -1,5 +1,6 @@
 """Start a foreground sun4m QEMU with a dedicated, private second serial port."""
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -42,4 +43,7 @@ def launch(cmd, **kwargs):
 
 
 if __name__ == "__main__":
-    sys.exit(launch(sys.argv[1:]).wait())
+    child = launch(sys.argv[1:])
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, lambda sig, frame: child.send_signal(sig))
+    sys.exit(child.wait())
