@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include <sys/link.h>
+#include <link.h>
 #include <stdint.h>
 static int seen,bad;
 int main(void);
