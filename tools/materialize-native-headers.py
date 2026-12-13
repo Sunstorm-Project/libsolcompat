@@ -52,7 +52,7 @@ def materialize(source,destination):
     for relative,path in overlay_files.items():
         target=safe_target(relative)
         target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target);target.chmod(0o644);count+=1
-    prepare = runpy.run_path(str(source / "tools/prepare-link-header.py"))["prepare"]
+    prepare = runpy.run_path(str(Path(__file__).with_name("prepare-link-header.py")))["prepare"]
     prepare(safe_target(Path("link.h")))
     return count
 

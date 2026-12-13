@@ -289,7 +289,7 @@ install-native-headers:
 # The sysroot contains NO references to solcompat/ in any header path.
 # libsolcompat is a pure linking artifact — the sysroot IS the API.
 install-headers:
-	$(PYTHON) tools/prepare-link-header.py "$(SYSROOT)/usr/include/link.h"
+	@if test -f "$(SYSROOT)/usr/include/link.h"; then $(PYTHON) tools/prepare-link-header.py "$(SYSROOT)/usr/include/link.h"; fi
 	@echo ""
 	@echo "=== libsolcompat install-headers ==="
 	@echo "  SYSROOT:     $(SYSROOT)"
