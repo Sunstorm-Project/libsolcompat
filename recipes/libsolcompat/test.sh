@@ -2,13 +2,13 @@
 # libsolcompat/test.sh — runs on the Solaris 7 VM after pkgadd of SSTlsolc.
 # Exit 0 = pass; non-zero = fail.
 #
-# SSTlsolc ships libsolcompat.so.1 + libsolcompat.so symlink at /usr/lib.
+# SSTlsolc ships libsolcompat.so.1 + libsolcompat.so symlink at /opt/sst/lib.
 # The static archive libsolcompat.a lives in SSTlsolc-dev which is a
 # build-system-only package not shipped to Solaris targets.
 
 set -e
 
-LIB_DIR=/usr/lib
+LIB_DIR=/opt/sst/lib
 
 if [ ! -f "$LIB_DIR/libsolcompat.so.1" ]; then
     echo "FAIL: libsolcompat.so.1 not found in $LIB_DIR"

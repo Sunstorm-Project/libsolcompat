@@ -1,10 +1,10 @@
 PKG_CODE="SSTlsolc"
-VERSION="1.0.2"
+VERSION="1.0.3"
 URL=""
 SHA256=""
 
 # SSTlsolc — libsolcompat runtime: libsolcompat.so.1 + libsolcompat.so
-# symlink at /usr/lib. Shipped to Solaris targets.
+# symlink at /opt/sst/lib. Shipped to Solaris targets.
 #
 # The static archive libsolcompat.a lives in a companion package,
 # SSTlsolc-dev (see packages/libsolcompat-dev/), which is build-
