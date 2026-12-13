@@ -160,8 +160,9 @@ static unsigned wide_digit(wchar_t c)
 }
 
 /* Consume all valid digits even after overflow, preserving the end pointer. */
-static unsigned long wide_integer(const wchar_t *s, wchar_t **end, int base,
-                                  locale_t loc, int is_signed, int *negative)
+static unsigned long long wide_integer(const wchar_t *s, wchar_t **end, int base,
+                                  locale_t loc, int is_signed, int *negative,
+                                  unsigned long long maximum)
 {
     const wchar_t *p = s;
     if (end) *end = (wchar_t *)s;
@@ -179,10 +180,10 @@ static unsigned long wide_integer(const wchar_t *s, wchar_t **end, int base,
     } else if (!base) {
         base = *p == L'0' ? 8 : 10;
     }
-    unsigned long limit = is_signed ? (unsigned long)LONG_MAX + *negative : ULONG_MAX;
-    unsigned long cutoff = limit / (unsigned)base;
+    unsigned long long limit = maximum + (is_signed && *negative);
+    unsigned long long cutoff = limit / (unsigned)base;
     unsigned last = limit % (unsigned)base;
-    unsigned long value = 0;
+    unsigned long long value = 0;
     unsigned digit;
     int overflow = 0;
     const wchar_t *first = p;
@@ -205,7 +206,7 @@ static unsigned long wide_integer(const wchar_t *s, wchar_t **end, int base,
 long wcstol_l(const wchar_t *s, wchar_t **end, int base, locale_t loc)
 {
     int negative = 0;
-    unsigned long value = wide_integer(s, end, base, loc, 1, &negative);
+    unsigned long value = wide_integer(s, end, base, loc, 1, &negative, LONG_MAX);
     if (negative && value > LONG_MAX) return LONG_MIN;
     return negative ? -(long)value : (long)value;
 }
@@ -213,7 +214,7 @@ long wcstol_l(const wchar_t *s, wchar_t **end, int base, locale_t loc)
 unsigned long wcstoul_l(const wchar_t *s, wchar_t **end, int base, locale_t loc)
 {
     int negative = 0;
-    unsigned long value = wide_integer(s, end, base, loc, 0, &negative);
+    unsigned long value = wide_integer(s, end, base, loc, 0, &negative, ULONG_MAX);
     return negative ? 0UL - value : value;
 }
 
@@ -225,4 +226,21 @@ long wcstol(const wchar_t *s, wchar_t **end, int base)
 unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base)
 {
     return wcstoul_l(s, end, base, uselocale(NULL));
+}
+
+long long wcstoll(const wchar_t *s, wchar_t **end, int base)
+{
+    int negative = 0;
+    unsigned long long value = wide_integer(s, end, base, uselocale(NULL),
+                                             1, &negative, LLONG_MAX);
+    if (negative && value > LLONG_MAX) return LLONG_MIN;
+    return negative ? -(long long)value : (long long)value;
+}
+
+unsigned long long wcstoull(const wchar_t *s, wchar_t **end, int base)
+{
+    int negative = 0;
+    unsigned long long value = wide_integer(s, end, base, uselocale(NULL),
+                                             0, &negative, ULLONG_MAX);
+    return negative ? 0ULL - value : value;
 }

@@ -31,6 +31,14 @@ int main(void)
     if (wcstol(L"-2147483649!", &end, 10) != LONG_MIN || errno != ERANGE ||
         *end != L'!') return 14;
     if (wcstoul(L"z!", &end, 36) != 35 || *end != L'!') return 15;
+    errno = 0;
+    if (wcstoll(L"-9223372036854775808!", &end, 10) != LLONG_MIN || errno || *end != L'!') return 16;
+    if (wcstoll(L"9223372036854775808!", &end, 10) != LLONG_MAX || errno != ERANGE || *end != L'!') return 17;
+    errno = 0;
+    if (wcstoull(L"0xffffffffffffffff!", &end, 0) != ULLONG_MAX || errno || *end != L'!') return 18;
+    if (wcstoull(L"-1!", &end, 10) != ULLONG_MAX || errno || *end != L'!') return 19;
+    if (wcstoull(L"-18446744073709551616!", &end, 10) != ULLONG_MAX || errno != ERANGE || *end != L'!') return 20;
+    if (wcstoll(bad, &end, 10) || end != bad) return 21;
     uselocale(LC_GLOBAL_LOCALE);
     freelocale(c);
     freelocale(de);
