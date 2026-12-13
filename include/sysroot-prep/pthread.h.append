@@ -18,6 +18,13 @@
 extern "C" {
 #endif
 
+/* Solaris 7 condition variables use realtime. This helper accepts
+ * an absolute monotonic deadline and translates it at the time of wait. */
+struct timespec;
+int solcompat_pthread_cond_timedwait_monotonic(pthread_cond_t *,
+                                               pthread_mutex_t *,
+                                               const struct timespec *);
+
 /* GNU/POSIX pthread_setname_np / pthread_getname_np — thread naming */
 int pthread_setname_np(pthread_t thread, const char *name);
 int pthread_getname_np(pthread_t thread, char *name, size_t len);

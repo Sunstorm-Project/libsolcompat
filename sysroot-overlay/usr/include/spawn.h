@@ -92,6 +92,11 @@ int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *fact,
 int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *fact,
     int fildes);
 
+/* GNU spellings predating the standardized file actions. Use the existing
+ * POSIX symbols so previously installed runtimes provide the same ABI. */
+#define posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_addchdir
+#define posix_spawn_file_actions_addfchdir_np posix_spawn_file_actions_addfchdir
+
 #ifdef __cplusplus
 }
 #endif
