@@ -1,5 +1,5 @@
 PKG_CODE="SSTrand"
-VERSION="0.3.0"
+VERSION="1.0.0"
 URL="https://codeload.github.com/smuellerDD/jitterentropy-library/tar.gz/refs/tags/v3.7.0"
 SHA256="f5eaccc9d2977c83308651be9379f09f34348398f419e8f8b5bbd95928c777ed"
 
