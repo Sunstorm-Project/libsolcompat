@@ -41,7 +41,7 @@ sst_control(void)
 {
     int fd = open("/devices/pseudo/sstvfs@0:ctl", O_RDONLY);
     if (fd < 0) { if (errno == ENOENT) errno = ENOTSUP; return -1; }
-    if (ioctl(fd, SSTVFS_ABI, 0) != 2) {
+    if (ioctl(fd, SSTVFS_ABI, 0) != 3) {
         close(fd); errno = ENOTSUP; return -1;
     }
     return fd;
@@ -218,31 +218,30 @@ symlinkat(const char *target, int dirfd, const char *name)
 }
 
 int
-linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
-{
-    char a[PATH_MAX], b[PATH_MAX];
-    if (flags & ~AT_SYMLINK_FOLLOW) { errno = EINVAL; return -1; }
-    if (flags) { errno = ENOTSUP; return -1; }
-    if (!(from = at_path(fromfd, from, a)) || !(to = at_path(tofd, to, b))) return -1;
-    return link(from, to);
-}
-
-/* Opt-in only: legacy callers may run without SSTvfs. */
-int
 sst_vfs_linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
 {
     char a[PATH_MAX], b[PATH_MAX];
     if (flags & ~AT_SYMLINK_FOLLOW) { errno = EINVAL; return -1; }
-    if (flags) { errno = ENOTSUP; return -1; }
     if (!(from = at_path(fromfd, from, a)) || !(to = at_path(tofd, to, b))) return -1;
     {
         struct sstvfs_pair names = {from, to};
         int ctl = sst_control(), result, saved;
         if (ctl < 0) return -1;
-        result = ioctl(ctl, SSTVFS_LINKAT, &names);
+        result = ioctl(ctl, flags ? SSTVFS_LINK_FOLLOW : SSTVFS_LINKAT, &names);
         saved = errno; close(ctl); errno = saved;
         return result;
     }
+}
+
+int
+linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
+{
+    char a[PATH_MAX], b[PATH_MAX];
+    if (flags & ~AT_SYMLINK_FOLLOW) { errno = EINVAL; return -1; }
+    if (flags == AT_SYMLINK_FOLLOW)
+        return sst_vfs_linkat(fromfd, from, tofd, to, flags);
+    if (!(from = at_path(fromfd, from, a)) || !(to = at_path(tofd, to, b))) return -1;
+    return link(from, to);
 }
 
 int

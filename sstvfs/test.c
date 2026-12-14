@@ -13,7 +13,7 @@ int main(void) {
     char b[PATH_MAX];
     ctl=open("/devices/pseudo/sstvfs@0:ctl",O_RDONLY);
     CHECK(ctl>=0);
-    CHECK(ioctl(ctl,SSTVFS_ABI,0)==2);
+    CHECK(ioctl(ctl,SSTVFS_ABI,0)==3);
     CHECK(mkdir("parent",0700)==0);
     dir=open("parent",O_RDONLY);
     CHECK(dir>=0);

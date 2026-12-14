@@ -44,6 +44,9 @@ int main(void) {
     CHECK(openat(AT_FDCWD,"../private",O_RDONLY|O_NOFOLLOW)==-1 && errno==EACCES);
     CHECK(openat(AT_FDCWD,"../private",O_WRONLY|O_TRUNC|O_NOFOLLOW)==-1 && errno==EACCES);
     CHECK(linkat(dir,"file",AT_FDCWD,"../forbidden",0)==-1 && errno==EACCES);
+    CHECK(linkat(dir,"link",dir,"followed",AT_SYMLINK_FOLLOW)==0);
+    CHECK(lstat("held/followed",&b)==0 && S_ISREG(b.st_mode) && a.st_ino==b.st_ino);
+    CHECK(linkat(dir,"dangling",dir,"invalid",AT_SYMLINK_FOLLOW)==-1 && errno==ENOENT);
     CHECK(close(dir)==0);
     puts("PASS: unprivileged reads, writes, hard links, symlink identity and access denial");
     printf("PASS: %d-bit off_t, 64 UFS reads, file identity, rename, CLOEXEC, symlink rejection\n", (int)sizeof(off_t)*8);

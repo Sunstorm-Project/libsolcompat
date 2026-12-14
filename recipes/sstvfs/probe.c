@@ -19,11 +19,11 @@ int main(void)
         fputs("Expected sstvfs ctl character device 0444 root sys\n", stderr);
         return 1;
     }
-    if (ioctl(fd, SSTVFS_ABI, 0) != 2) {
-        fputs("Expected SSTvfs ABI 2\n", stderr);
+    if (ioctl(fd, SSTVFS_ABI, 0) != 3) {
+        fputs("Expected SSTvfs ABI 3\n", stderr);
         return 1;
     }
     if (close(fd)) { perror("sstvfs close"); return 1; }
-    puts("PASS: SSTvfs ABI 2, ctl 0444 root sys");
+    puts("PASS: SSTvfs ABI 3, ctl 0444 root sys");
     return 0;
 }

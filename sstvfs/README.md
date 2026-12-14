@@ -1,8 +1,8 @@
 # SSTvfs engineering build
 
 Separate Solaris 7 SPARC pseudo-device. Test only on disposable overlays.
-Device protocol 2 supports no-follow opens on existing UFS regular files
-and directories and zero-flag UFS linkat. It obtains current caller
+Device protocol 3 supports no-follow opens on existing UFS regular files
+and directories and UFS linkat with either zero or AT_SYMLINK_FOLLOW. It obtains current caller
 credentials for every request. No checks made via the diagnostic type
 query are used to authorize opens. The kernel takes a single lookup
 reference and transfers that reference to the descriptor on success.

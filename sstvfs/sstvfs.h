@@ -13,6 +13,7 @@
 #define SSTVFS_RDWR 8
 #define SSTVFS_APPEND 16
 #define SSTVFS_NONBLOCK 32
+#define SSTVFS_LINK_FOLLOW 0x53560103
 #define SSTVFS_LINKAT 0x53560102
 struct sstvfs_pair { const char *from, *to; };
 #endif

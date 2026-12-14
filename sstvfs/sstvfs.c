@@ -64,7 +64,7 @@ sst_open_file(char *path, int options, cred_t *cr, int *rval)
 }
 
 static int
-sst_link(intptr_t arg, int mode, cred_t *cr)
+sst_link(intptr_t arg, int mode, cred_t *cr, enum symfollow follow)
 {
     struct sstvfs_pair names;
     struct pathname dest;
@@ -73,7 +73,7 @@ sst_link(intptr_t arg, int mode, cred_t *cr)
     if (ddi_copyin((void *)arg, &names, sizeof names, mode)) return EFAULT;
     err = pn_get((char *)names.to, UIO_USERSPACE, &dest);
     if (err) return err;
-    err = lookupname((char *)names.from, UIO_USERSPACE, NO_FOLLOW, NULL, &src);
+    err = lookupname((char *)names.from, UIO_USERSPACE, follow, NULL, &src);
     if (err) { pn_free(&dest); return err; }
     err = lookuppn(&dest, NULL, NO_FOLLOW, &parent, NULL);
     if (!err) {
@@ -99,8 +99,9 @@ sst_ioctl(dev_t dev, int cmd, intptr_t arg, int mode, cred_t *cr, int *rval)
     int err;
     if (getminor(dev)) return ENXIO;
     cr = CRED();
-    if (cmd == SSTVFS_ABI) { *rval = 2; return 0; }
-    if (cmd == SSTVFS_LINKAT) return sst_link(arg, mode, cr);
+    if (cmd == SSTVFS_ABI) { *rval = 3; return 0; }
+    if (cmd == SSTVFS_LINKAT) return sst_link(arg, mode, cr, NO_FOLLOW);
+    if (cmd == SSTVFS_LINK_FOLLOW) return sst_link(arg, mode, cr, FOLLOW);
     if ((cmd & ~63) == SSTVFS_OPEN)
         return sst_open_file((char *)arg, cmd & 63, cr, rval);
     if (cmd != SSTVFS_TYPE) return ENOTTY;

@@ -12,7 +12,7 @@ On an emulated SPARCstation 4, installed GCC 15.3 compiled and ran C, the C++ ex
 
 The native stdio checks open a regular file and a memory stream with libc ahead of libsolcompat in the link command. The regular stream returns its descriptor and the memory stream reports EBADF. A gettext catalog was compiled and decoded with the same staged runtime on Solaris 7 SPARC in QEMU.
 
-## SSTvfs ABI 2
+## SSTvfs ABI 3
 
 Use a disposable 32-bit SunOS 5.7 Generic_106541-08 sun4m guest with UFS.
 Install SSTlsolc 1.0.4 first. The opt-in client must report ENOTSUP
@@ -37,3 +37,10 @@ paths leave the lookup reference with the caller. This implementation
 limits existing-file operations to UFS and rejects special files. Recheck
 that ownership contract against the matching kernel before enabling
 other revisions. Refer to sstvfs/README.md for scope and limitations.
+
+Python's os.link defaults to following the source symlink. ABI 2 refused
+that flag, which stopped the upstream relative test while constructing its
+fixture. ABI 3 adds a separate FOLLOW request for AT_SYMLINK_FOLLOW. A
+zero-flag SSTvfs link must share the symlink inode, an explicit follow
+must share the target inode, and following a dangling link must fail.
+Both file-offset variants passed those checks on the packaged driver.
