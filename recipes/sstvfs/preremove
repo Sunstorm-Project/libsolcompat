@@ -1,0 +1,28 @@
+#!/sbin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin
+LC_ALL=C
+export PATH LC_ALL
+if test "${PKG_INSTALL_ROOT:-/}" != /; then
+    echo 'SSTvfs requires removal on the running system.' >&2
+    exit 1
+fi
+# Refuse a busy driver before rem_drv can change persistent registration.
+modules=`modinfo` || exit 1
+id=`echo "$modules" | nawk '$6 == "sstvfs" {print $1}'` || exit 1
+case "$id" in
+    '') ;;
+    *[!0-9]*) echo 'Ambiguous sstvfs module ID.' >&2; exit 1 ;;
+    *) modunload -i "$id" || {
+        echo 'Cannot unload sstvfs. Stop consumers before retrying.' >&2
+        exit 1
+    } ;;
+esac
+if grep '^sstvfs[ 	]' /etc/name_to_major >/dev/null; then
+    rem_drv sstvfs || exit 1
+fi
+modules=`modinfo` || exit 1
+if echo "$modules" | nawk '$6 == "sstvfs" {found=1} END {exit !found}'; then
+    echo 'sstvfs is still loaded. Do not replace the driver.' >&2
+    exit 1
+fi

@@ -1,0 +1,44 @@
+#!/sbin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin
+LC_ALL=C
+export PATH LC_ALL
+if test "${PKG_INSTALL_ROOT:-/}" != /; then
+    echo 'SSTvfs requires installation on the running system.' >&2
+    exit 1
+fi
+# fassign and UFS vnode operations use this kernel's private 32-bit ABI.
+if test "`uname -s`" != SunOS || test "`uname -r`" != 5.7 ||
+   test "`uname -m`" != sun4m || test "`uname -v`" != Generic_106541-08 ||
+   test "`isainfo -k`" != sparc; then
+    echo 'SSTvfs requires the qualified Solaris 7 sun4m Generic_106541-08 sparc kernel.' >&2
+    exit 1
+fi
+if test "${UPDATE:-no}" != yes; then
+    if grep '^sstvfs[ 	]' /etc/name_to_major >/dev/null ||
+       test -f /kernel/drv/sstvfs || test -f /kernel/drv/sstvfs.conf ||
+       test -c /devices/pseudo/sstvfs@0:ctl; then
+        echo 'Unmanaged sstvfs installation found. Retire it before installing SSTvfs.' >&2
+        exit 1
+    fi
+    exit 0
+fi
+# Refuse a busy driver before rem_drv can change persistent registration.
+modules=`modinfo` || exit 1
+id=`echo "$modules" | nawk '$6 == "sstvfs" {print $1}'` || exit 1
+case "$id" in
+    '') ;;
+    *[!0-9]*) echo 'Ambiguous sstvfs module ID.' >&2; exit 1 ;;
+    *) modunload -i "$id" || {
+        echo 'Cannot unload sstvfs. Stop consumers before retrying.' >&2
+        exit 1
+    } ;;
+esac
+if grep '^sstvfs[ 	]' /etc/name_to_major >/dev/null; then
+    rem_drv sstvfs || exit 1
+fi
+modules=`modinfo` || exit 1
+if echo "$modules" | nawk '$6 == "sstvfs" {found=1} END {exit !found}'; then
+    echo 'sstvfs is still loaded. Do not replace the driver.' >&2
+    exit 1
+fi

@@ -210,6 +210,7 @@ test-random-fs: check-random-fs
 	done; done
 
 # Compile rules
+src/at_funcs.o src/at_funcs.lo: src/at_path.h sstvfs/sstvfs.h
 .SUFFIXES: .c .o .lo
 
 # Only the public math declarations have default visibility in this import.

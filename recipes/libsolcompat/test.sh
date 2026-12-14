@@ -16,7 +16,7 @@ if [ ! -f "$LIB_DIR/libsolcompat.so.1" ]; then
     exit 1
 fi
 
-file "$LIB_DIR/libsolcompat.so.1" | grep -qi sparc \
-    || { echo "FAIL: libsolcompat.so.1 is not a SPARC artifact: $(file $LIB_DIR/libsolcompat.so.1)"; exit 1; }
+file "$LIB_DIR/libsolcompat.so.1" | grep -i sparc >/dev/null \
+    || { echo "FAIL: libsolcompat.so.1 is not a SPARC artifact: `file $LIB_DIR/libsolcompat.so.1`"; exit 1; }
 
 echo "PASS: libsolcompat runtime present at $LIB_DIR/libsolcompat.so.1"

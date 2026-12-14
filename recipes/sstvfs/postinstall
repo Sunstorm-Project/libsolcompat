@@ -1,0 +1,11 @@
+#!/sbin/sh
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin
+LC_ALL=C
+export PATH LC_ALL
+test "${PKG_INSTALL_ROOT:-/}" = / || exit 1
+add_drv -m 'ctl 0444 root sys' sstvfs || exit 1
+if test ! -c /devices/pseudo/sstvfs@0:ctl; then
+    drvconfig -i sstvfs || exit 1
+fi
+/opt/sst/sbin/sstvfs-check || exit 1

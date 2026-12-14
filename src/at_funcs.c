@@ -33,17 +33,72 @@
 #endif
 
 #include "at_path.h"
+#include <sys/ioctl.h>
+#include "../sstvfs/sstvfs.h"
+
+static int
+sst_control(void)
+{
+    int fd = open("/devices/pseudo/sstvfs@0:ctl", O_RDONLY);
+    if (fd < 0) { if (errno == ENOENT) errno = ENOTSUP; return -1; }
+    if (ioctl(fd, SSTVFS_ABI, 0) != 2) {
+        close(fd); errno = ENOTSUP; return -1;
+    }
+    return fd;
+}
+
+static int
+sst_openat(int dirfd, const char *name, int flags, mode_t mode, int large)
+{
+    char buf[PATH_MAX];
+    int ctl, fd, saved, cmd = SSTVFS_OPEN;
+    if (flags & ~(SSTVFS_NOFOLLOW | O_DIRECTORY | O_CLOEXEC | O_CREAT |
+                  O_TRUNC | O_EXCL | O_LARGEFILE | O_NONBLOCK | O_NOCTTY |
+                  O_ACCMODE | O_APPEND)) { errno = ENOTSUP; return -1; }
+    if ((flags & O_DIRECTORY) && (flags & (O_CREAT|O_TRUNC|O_ACCMODE))) {
+        errno = EINVAL; return -1;
+    }
+    if ((flags & O_ACCMODE) == O_WRONLY) cmd |= SSTVFS_WRITE;
+    else if ((flags & O_ACCMODE) == O_RDWR) cmd |= SSTVFS_RDWR;
+    else if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC)) {
+        errno = EINVAL; return -1;
+    }
+    if (flags & O_APPEND) cmd |= SSTVFS_APPEND;
+    if (flags & O_NONBLOCK) cmd |= SSTVFS_NONBLOCK;
+    if (large || (flags & O_LARGEFILE)) cmd |= SSTVFS_LARGE;
+    if (flags & O_DIRECTORY) cmd |= SSTVFS_DIRECTORY;
+    name = at_path(dirfd, name, buf);
+    if (!name) return -1;
+    ctl = sst_control();
+    if (ctl < 0) return -1;
+    fd = -1;
+    if (flags & O_CREAT) {
+        /* An exclusive create never opens a preexisting entry. If another
+         * entry exists, the only retry is the checked kernel open. */
+        int create = (flags | O_EXCL) & ~(SSTVFS_NOFOLLOW|O_CLOEXEC|O_TRUNC);
+        fd = large ? open64(name, create, mode) : open(name, create, mode);
+        if (fd >= 0 || (flags & O_EXCL) || errno != EEXIST) goto done;
+    }
+    fd = ioctl(ctl, cmd, name);
+    if (fd >= 0 && (flags & O_TRUNC) && ftruncate(fd, 0)) {
+        saved = errno; close(fd); errno = saved; fd = -1;
+    }
+done:
+    saved = errno;
+    close(ctl);
+    if (fd < 0) { errno = saved; return -1; }
+    if ((flags & O_CLOEXEC) && fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+        saved = errno; close(fd); errno = saved; return -1;
+    }
+    return fd;
+}
 
 static int
 openat_common(int dirfd, const char *pathname, int flags, mode_t mode, int large)
 {
     char path[PATH_MAX];
     int result, error, kernel_flags;
-#ifndef O_NOFOLLOW
-    /* Reject the synthetic no-follow bit instead of passing it to open,
-     * which can silently follow a symlink on Solaris 7. */
-    if (flags & 0x20000) { errno = ENOTSUP; return -1; }
-#endif
+    if (flags & SSTVFS_NOFOLLOW) { errno = ENOTSUP; return -1; }
     /* Do not truncate/create a file while emulating a directory check.
      * The read-only form uses NONBLOCK so a FIFO cannot hang before fstat. */
     if ((flags & O_DIRECTORY) && ((flags & O_ACCMODE) != O_RDONLY ||
@@ -172,6 +227,24 @@ linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
     return link(from, to);
 }
 
+/* Opt-in only: legacy callers may run without SSTvfs. */
+int
+sst_vfs_linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
+{
+    char a[PATH_MAX], b[PATH_MAX];
+    if (flags & ~AT_SYMLINK_FOLLOW) { errno = EINVAL; return -1; }
+    if (flags) { errno = ENOTSUP; return -1; }
+    if (!(from = at_path(fromfd, from, a)) || !(to = at_path(tofd, to, b))) return -1;
+    {
+        struct sstvfs_pair names = {from, to};
+        int ctl = sst_control(), result, saved;
+        if (ctl < 0) return -1;
+        result = ioctl(ctl, SSTVFS_LINKAT, &names);
+        saved = errno; close(ctl); errno = saved;
+        return result;
+    }
+}
+
 int
 faccessat(int dirfd, const char *name, int mode, int flags)
 {
@@ -206,4 +279,47 @@ int mknodat(int fd, const char *name, mode_t mode, dev_t device)
     char buf[PATH_MAX];
     name = at_path(fd, name, buf);
     return name ? mknod(name, mode, device) : -1;
+}
+
+int sst_vfs_ready(void)
+{
+    int ctl = sst_control();
+    if (ctl < 0) return -1;
+    return close(ctl);
+}
+
+int sst_vfs_open(const char *name, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
+    if (flags & SSTVFS_NOFOLLOW)
+        return sst_openat(AT_FDCWD, name, flags, mode, 0);
+    return openat_common(AT_FDCWD, name, flags, mode, 0);
+}
+
+int sst_vfs_open64(const char *name, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
+    if (flags & SSTVFS_NOFOLLOW)
+        return sst_openat(AT_FDCWD, name, flags, mode, 1);
+    return openat_common(AT_FDCWD, name, flags, mode, 1);
+}
+
+int sst_vfs_openat(int dirfd, const char *name, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
+    if (flags & SSTVFS_NOFOLLOW)
+        return sst_openat(dirfd, name, flags, mode, 0);
+    return openat_common(dirfd, name, flags, mode, 0);
+}
+
+int sst_vfs_openat64(int dirfd, const char *name, int flags, ...)
+{
+    mode_t mode = 0;
+    if (flags & O_CREAT) { va_list ap; va_start(ap, flags); mode = va_arg(ap, int); va_end(ap); }
+    if (flags & SSTVFS_NOFOLLOW)
+        return sst_openat(dirfd, name, flags, mode, 1);
+    return openat_common(dirfd, name, flags, mode, 1);
 }
