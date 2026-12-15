@@ -8,10 +8,11 @@ if test "${PKG_INSTALL_ROOT:-/}" != /; then
     exit 1
 fi
 # fassign and UFS vnode operations use this kernel's private 32-bit ABI.
+kernel=`uname -v`
 if test "`uname -s`" != SunOS || test "`uname -r`" != 5.7 ||
-   test "`uname -m`" != sun4m || test "`uname -v`" != Generic_106541-08 ||
+   test "`uname -m`" != sun4m || { test "$kernel" != Generic_106541-08 && test "$kernel" != Generic_106541-42; } ||
    test "`isainfo -k`" != sparc; then
-    echo 'SSTvfs requires the qualified Solaris 7 sun4m Generic_106541-08 sparc kernel.' >&2
+    echo 'SSTvfs requires the qualified Solaris 7 sun4m Generic_106541-08 or Generic_106541-42 sparc kernel.' >&2
     exit 1
 fi
 if test "${UPDATE:-no}" != yes; then

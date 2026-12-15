@@ -14,7 +14,9 @@ The native stdio checks open a regular file and a memory stream with libc ahead 
 
 ## SSTvfs ABI 3
 
-Use a disposable 32-bit SunOS 5.7 Generic_106541-08 sun4m guest with UFS.
+Use a disposable 32-bit SunOS 5.7 sun4m guest with UFS on Generic_106541-08
+or Generic_106541-42. Run `sh tests/check_sstvfs_kernel.sh` to test the
+installer's kernel and installation-root restrictions.
 Install SSTlsolc 1.0.4 first. The opt-in client must report ENOTSUP
 before SSTvfs is installed. Install SSTvfs and run recipes/sstvfs/test.sh.
 Build sstvfs/readtest.c twice against the installed SDK and library,
@@ -44,3 +46,17 @@ fixture. ABI 3 adds a separate FOLLOW request for AT_SYMLINK_FOLLOW. A
 zero-flag SSTvfs link must share the symlink inode, an explicit follow
 must share the target inode, and following a dangling link must fail.
 Both file-offset variants passed those checks on the packaged driver.
+
+
+### Generic_106541-42 qualification
+
+On a QEMU SPARCstation 4 with 7_Recommended, SSTvfs 1.0.0 rejected this
+kernel. After reviewing fassign, we tested SSTvfs 1.0.1 with SSTlsolc
+1.0.4 and SSTrsync 3.5.2. The client reported ENOTSUP before installation
+and after removal. Both file-offset widths passed the unprivileged UFS
+checks before and after reboot. A held control descriptor prevented
+removal. Closing it allowed removal and reinstallation.
+
+The packaged rsync local transfer test passed before and after reboot.
+Upstream relative, links, delete, chmod, secure-relpath-validation and
+symlink-ignore passed as nobody. Physical hardware remains untested.
